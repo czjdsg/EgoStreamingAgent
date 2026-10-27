@@ -1,0 +1,12 @@
+{
+  "annotation_root": "data/wearable-ai/annotations",
+  "prepared_roots": [
+    "data/prepared"
+  ],
+  "original_video_dirs": {
+    "egoproactive": "data/wearable-ai/videos/egoproactive",
+    "egoconv": "data/wearable-ai/videos/egoconv",
+    "egolongqa": "data/wearable-ai/videos/egolongqa"
+  },
+  "official_evaluator": "data/wearable-ai/starter_kit/run_evaluation.py"
+}

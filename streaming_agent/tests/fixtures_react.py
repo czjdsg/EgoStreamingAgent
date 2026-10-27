@@ -1,0 +1,140 @@
+"""Shared fixtures retained without superseded-protocol test classes."""
+
+import asyncio
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import httpx
+
+from streaming_agent.agent_context import AgentConfig
+from streaming_agent.agent_protocol import PROTOCOL_VERSION, strict_loads, validate
+from streaming_agent.foreground import ForegroundClient
+from streaming_agent.profile_memory import ProfileMemory
+from streaming_agent.runtime import OnlineInbox, Session
+from streaming_agent.transcription import wav_url
+from streaming_agent.types import AudioChunk, Frame
+from .read_observations import read_context
+
+PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+
+
+def frame(t):
+    return Frame(f"f{t}", float(t), PNG)
+
+
+class SpeechIntent(dict):
+    """Fixture convenience: task scope/completion are emitted as task operations."""
+
+    def __init__(self, text, tids=None, complete=None):
+        super().__init__(text=text)
+        self.targets, self.finish = tids or [], complete or []
+
+
+def output(**changes):
+    speech = changes.pop("speech", "")
+    tasks = list(changes.pop("tasks", []))
+    targets = getattr(speech, "targets", [])
+    tasks += [{"op": "focus", "task_id": tid} for tid in targets]
+    tasks += [
+        {"op": "terminate", "task_id": tid} for tid in getattr(speech, "finish", [])
+    ]
+    if isinstance(speech,dict) and set(speech)=={'text'}:
+        speech=speech['text']
+    return {
+        "speech": speech,
+        "tasks": tasks,
+        "tools": [],
+        "preferences": [],
+        **changes,
+    }
+
+
+def add(tid="T1", text="Question", mode="question", source="u1", quote="Question"):
+    return {"op": "add", "task_id": tid, "text": text, "mode": mode}
+
+
+def say(text="Answer", tids=None, complete=None):
+    return SpeechIntent(text, tids, complete)
+
+
+def call(name="delegate", task="T1", args=None, deps=None):
+    arguments = copy.deepcopy(
+        args if args is not None else {"instruction": "Investigate"}
+    )
+    if name == "delegate" and task not in {None, "T1"}:
+        arguments["task_id"] = task
+    result = {"name": name, "arguments": arguments}
+    if deps is not None:
+        result["depends_on"] = deps  # Explicit legacy fields are rejected in v8 tests.
+    return result
+
+
+def latest_data(messages):
+    return read_context(messages)
+
+
+class Model:
+    def __init__(self, callback=None):
+        self.callback = callback or (lambda data, n: output())
+        self.calls, self.compacts = [], []
+
+    async def act(self, messages):
+        self.calls.append(copy.deepcopy(messages))
+        result = self.callback(latest_data(messages), len(self.calls))
+        if asyncio.iscoroutine(result):
+            result = await result
+        return result
+
+    async def compact(self, messages):
+        self.compacts.append(copy.deepcopy(messages))
+        return {
+            "summary": "SCRIPTED checkpoint: preserve user goals and old visual evidence references.",
+            "continuation": {
+                name: []
+                for name in (
+                    "goals_and_constraints",
+                    "progress_and_decisions",
+                    "next_steps",
+                    "open_questions",
+                    "evidence_and_uncertainty",
+                )
+            },
+        }
+
+
+class Workers:
+    transcriber = None
+
+    def __init__(self):
+        self.calls, self.gates, self.failures = [], {}, set()
+
+    async def run(self, kind, payload):
+        self.calls.append((kind, copy.deepcopy(payload)))
+        if kind in self.gates:
+            await self.gates[kind].wait()
+        if kind in self.failures:
+            raise RuntimeError("SCRIPTED service failure")
+        if kind == "memory_retrieve":
+            return {"frames": [frame(0).to_dict()]}
+        if kind == "keyframe_write":
+            return {"stored": payload["arguments"]["frame_id"]}
+        return {"text": "SCRIPTED tool result"}
+
+
+async def until(predicate):
+    for _ in range(1500):
+        if predicate():
+            return
+        await asyncio.sleep(0.001)
+    raise AssertionError("Timed out waiting for test synchronization")
+
+
+
+
+
+
+if __name__ == "__main__":
+    unittest.main()

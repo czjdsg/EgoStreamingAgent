@@ -1,0 +1,185 @@
+"""Actual wire contracts and same-turn identity, with no model/service calls."""
+import copy
+import json
+import re
+from pathlib import Path
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+import httpx
+
+from streaming_agent.agent_context import AgentConfig
+from streaming_agent.action_binding import bind_actions
+from streaming_agent.agent_protocol import model_contract, validate
+from streaming_agent.foreground import ForegroundClient, observation_message
+from streaming_agent.protocol_errors import repair_feedback
+from streaming_agent.runtime import Session
+from streaming_agent.window_memory import review_request, review_schema
+from streaming_agent.workers import Workers
+from .fixtures_react import Model, frame
+
+
+FEATURES={'hierarchical_memory':True,'activity_memory':True,'window_memory':True}
+CHOICE={'op':'add','task_id':'T2','mode':'choice','text':'Where is the cup?',
+        'options':{'A':'on the table','B':'on the shelf'}}
+QUESTION='Where is the cup?\nA. on the table\nB. on the shelf'
+
+
+class ConditionalContractTests(unittest.TestCase):
+    def test_normal_contract_has_no_writing_shape_or_instructions(self):
+        prompt,schema=model_contract({'features':FEATURES})
+        self.assertNotIn('memory',schema['properties'])
+        self.assertNotIn('memory',schema['required'])
+        self.assertNotIn('Do not inventory',prompt)
+        self.assertNotIn('Every non-final patch',prompt)
+        names={v['properties']['name']['const'] for v in schema['properties']['tools']['items']['oneOf']}
+        self.assertTrue({'memory_retrieve','memory_inspect','memory_expand'}<=names)
+        requested=review_request()
+        self.assertIn('Do not inventory',requested['instruction'])
+        extended=review_schema(schema)
+        self.assertEqual(extended['required'],['memory'])
+        self.assertEqual(extended['properties']['memory'],requested['output_schema_extension']['properties']['memory'])
+        self.assertNotIn('memory',schema['properties'],'review schema must not mutate the system contract')
+
+    def test_current_task_policy_and_all_examples_use_the_live_contract(self):
+        prompt,schema=model_contract({'features':FEATURES})
+        self.assertIn('current tasks',prompt)
+        self.assertIn('only a recent portion of the video',prompt)
+        self.assertIn('insufficient to solve it',prompt)
+        self.assertIn('current active',prompt)
+        self.assertIn('activities gives a brief chronological overview',prompt)
+        self.assertNotRegex(prompt,r'(?i)\b(?:restore\w*|recover\w*|handoff|compaction|checkpoint|journal|memories)\b')
+        self.assertNotRegex(prompt,r'\bmemory\b','technical identifiers remain, but prose uses current state and records')
+        examples=[json.loads(line) for line in prompt.splitlines() if line.startswith('{')]
+        for example in examples:validate(example,activity_memory=True,window_memory=True)
+        self.assertTrue(any(any(op.get('mode')=='choice' for op in e.get('tasks',[])) and e.get('tools') and not e.get('speech') for e in examples),
+                        'choice-with-retrieval is demonstrated without an interim answer')
+        from streaming_agent.wearable import TASK_INSTRUCTIONS
+        from streaming_agent.recording_eval import MCQ_INSTRUCTIONS
+        from streaming_agent.ovobench import TASK_INSTRUCTIONS as OVO_INSTRUCTIONS
+        for instructions in [*TASK_INSTRUCTIONS.values(),MCQ_INSTRUCTIONS,OVO_INSTRUCTIONS]:
+            self.assertNotRegex(instructions,r'(?i)\b(?:restore\w*|recover\w*|handoff|compaction|checkpoint|memories|memory)\b')
+
+    def test_ordinary_repair_never_teaches_the_writing_schema(self):
+        ordinary=repair_feedback(ValueError('bad task'),{},window_memory=True,memory_requested=False)
+        self.assertIn('Omit memory entirely',ordinary['instruction'])
+        self.assertNotIn('Non-final segments',ordinary['instruction'])
+        review=repair_feedback(ValueError('bad segment'),{},window_memory=True,memory_requested=True)
+        self.assertIn('Non-final segments',review['instruction'])
+
+    def test_multiple_new_tasks_cannot_silently_fall_back_to_an_old_input_focus(self):
+        session=SimpleNamespace(instructions={'T1':{'id':'T1','status':'active','revision':1}},
+            hierarchy=False,activity_memory=False,window_memory=False)
+        data={'focus_task_id':'T1','user_inputs':[{'id':'u2','processed':False,'text':'Two new questions','video_time':1}]}
+        result={'tasks':[{'op':'add','task_id':'T2','mode':'question','text':'First question'},
+            {'op':'add','task_id':'T3','mode':'question','text':'Second question'},{'op':'terminate'}]}
+        with self.assertRaisesRegex(ValueError,'task_id'):
+            bind_actions(session,result,data)
+        self.assertEqual(list(session.instructions),['T1'])
+
+
+class ConditionalRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);self.resources=[]
+
+    async def asyncTearDown(self):
+        for s,w,m in self.resources:
+            await s.close();await w.close()
+            if isinstance(m,ForegroundClient):await m.close()
+        self.temp.cleanup()
+
+    def make(self,model,*,budget=3):
+        cfg=AgentConfig(input_buffer_frames=1,context_frame_budget=budget,observation_interval=0,
+            hierarchical_memory_enabled=True,structured_handoff_enabled=True,
+            profile_memory_enabled=False,max_attempts=2)
+        path=self.root/str(len(self.resources));w=Workers({'runtime':vars(cfg)},path/'evidence')
+        s=Session('conditional',model,w,path/'trace',cfg);self.resources.append((s,w,model));return s
+
+    async def test_wire_schema_is_conditional_while_system_and_prefix_are_stable(self):
+        for output_format in ('json_object','json_schema'):
+            calls=[]
+            def handler(request):
+                body=json.loads(request.content);calls.append(body)
+                d=json.loads(next(m for m in reversed(body['messages']) if m['role']=='user')['content'][0]['text'])
+                value={'memory':[{'place':'room','activity':'I read a book'}]} if d.get('memory_update') else {}
+                return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(value)},'finish_reason':'stop'}]})
+            client=ForegroundClient({'base_url':'http://model.test/v1','model':'test','image_transport':'base64','output_format':output_format})
+            await client.chat.http.client.aclose()
+            client.chat.http.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            s=self.make(client)
+            for t in range(4):
+                await s.submit(frame=frame(t));await s.wait_idle()
+                self.assertEqual(s.last_decision['status'],'ok',s.last_decision)
+            self.assertEqual(len(calls),4)
+            system=calls[0]['messages'][0]
+            self.assertTrue(all(c['messages'][0]==system for c in calls))
+            self.assertNotIn('Do not inventory',system['content'])
+            normal=json.loads(system['content'].split('Normal output_schema: ',1)[1].split('\nSession settings: ',1)[0])
+            self.assertNotIn('memory',normal['properties'])
+            for a,b in zip(calls[:2],calls[1:3]):
+                self.assertEqual(b['messages'][:len(a['messages'])],a['messages'])
+            for i,c in enumerate(calls):
+                d=json.loads(next(m for m in reversed(c['messages']) if m['role']=='user')['content'][0]['text'])
+                self.assertEqual('memory_request' in d,i==2)
+                self.assertEqual('activities' in d,i==3)
+                if i==3:
+                    self.assertEqual(d['activities'],[{'id':'activity_1','time_range':[0,2],
+                        'place':'room','activity':'I read a book'}])
+                if i==2:
+                    self.assertIn('Do not inventory',d['memory_request']['instruction'])
+                    self.assertEqual(d['memory_request']['output_schema_extension']['required'],['memory'])
+                if output_format=='json_schema':
+                    schema=c['response_format']['json_schema']['schema']
+                    self.assertEqual('memory' in schema['properties'],i==2)
+                    self.assertEqual('memory' in schema['required'],i==2)
+            self.assertEqual(len(calls[-1]['messages']),2,'new window starts from a fresh ordinary observation')
+            self.assertEqual(s.model_calls,{'foreground':4,'compaction':0})
+
+    async def test_memory_review_repair_keeps_original_request_and_required_schema(self):
+        calls=[]
+        def handler(request):
+            body=json.loads(request.content);calls.append(body)
+            value={} if len(calls)<3 else {'memory':[{'place':'room','activity':'I read'}]}
+            return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(value)},'finish_reason':'stop'}]})
+        client=ForegroundClient({'base_url':'http://model.test/v1','model':'test','image_transport':'base64','output_format':'json_schema'})
+        await client.chat.http.client.aclose();client.chat.http.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        s=self.make(client,budget=2)
+        for t in range(2):await s.submit(frame=frame(t));await s.wait_idle()
+        self.assertEqual(len(calls),3)
+        self.assertEqual(s.last_decision['status'],'ok')
+        self.assertTrue(all('memory' in c['response_format']['json_schema']['schema']['required'] for c in calls[1:]))
+        self.assertEqual(calls[1]['messages'][:-1],calls[2]['messages'][:-2])
+        update=json.loads(calls[2]['messages'][-2]['content'][0]['text'])
+        self.assertIn('memory_request',update)
+
+    async def test_new_choice_terminates_itself_even_with_an_older_active_task(self):
+        def respond(d,n):
+            if n==1:return {'tasks':[{'op':'add','task_id':'T1','text':'Keep observing the room','mode':'guidance'}]}
+            if n==2:return {'tasks':[copy.deepcopy(CHOICE),{'op':'terminate','task_id':'T2'}],'speech':{'text':'B'}}
+            return {}
+        model=Model(respond);s=self.make(model,budget=128)
+        await s.submit(frame=frame(0),text='Keep observing the room');await s.wait_idle()
+        self.assertEqual(s.instructions['T1']['status'],'active')
+        await s.submit(frame=frame(1),text=QUESTION);await s.wait_idle()
+        self.assertEqual(len(model.calls),2,'no schema repair or extra question turn')
+        self.assertEqual(s.last_decision['status'],'ok')
+        self.assertEqual(list(s.instructions),['T1','T2'])
+        reply=s.jobs['reply_1']
+        self.assertEqual(reply['task_id'],'T2')
+        self.assertEqual(reply['termination_task_ids'],['T2'])
+        self.assertEqual(s.instructions['T2']['status'],'active','completion waits for delivery')
+        await s.acknowledge('reply_1')
+        self.assertEqual(s.instructions['T2']['status'],'completed')
+        self.assertEqual(s.instructions['T1']['status'],'active')
+        self.assertEqual(s.instructions['T2']['options'],CHOICE['options'])
+
+    async def test_two_new_tasks_with_bare_terminate_fail_without_allocating_identity(self):
+        model=Model(lambda d,n:{'tasks':[{'op':'add','task_id':'T1','mode':'question','text':'First question'},
+            {'op':'add','task_id':'T2','mode':'question','text':'Second question'},{'op':'terminate'}],'speech':{'text':'Answer'}})
+        s=self.make(model,budget=128)
+        await s.submit(frame=frame(0),text='First question. Second question.');await s.wait_idle()
+        self.assertEqual(s.last_decision['status'],'skipped')
+        self.assertEqual(s.instructions,{})
+        self.assertFalse(any(j['kind']=='answer' for j in s.jobs.values()))
+        self.assertIn('task_id',s.last_decision['error'])

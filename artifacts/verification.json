@@ -1,0 +1,33 @@
+{
+  "checked_at": "2026-10-27T10:57:35.813108+00:00",
+  "python": "3.13.9 | packaged by Anaconda, Inc. | (main, Oct 21 2025, 19:16:10) [GCC 11.2.0]",
+  "opencv": "4.13.0",
+  "tests": {
+    "run": 285,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 3,
+    "skips": [
+      "two optional OVO official-data/evaluator tests",
+      "ffmpeg/ffprobe-dependent audio integration test"
+    ]
+  },
+  "scripted_smoke": {
+    "passed": true,
+    "model_calls": 0
+  },
+  "live_model_validation": "not performed during export",
+  "core_runtime_unchanged": true,
+  "dataset_catalog_entries": 14,
+  "raw_data_or_credentials_uploaded": false,
+  "dataset_helper": {
+    "metadata_preview_checked": "JoyAI README.md at pinned revision; no data downloaded"
+  },
+  "wheel": {
+    "built": true,
+    "bytes": 250878,
+    "sha256": "6feb3055a66ede4206301bdc7150845e3b21cbaad4873ec73bdc0d15475d6d78",
+    "isolated_import_and_resources": true,
+    "packaged_files": 77
+  }
+}

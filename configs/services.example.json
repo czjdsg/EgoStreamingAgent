@@ -1,0 +1,54 @@
+{
+  "foreground": {
+    "base_url": "http://127.0.0.1:8000/v1",
+    "model": "your-vision-language-model",
+    "image_transport": "base64",
+    "output_format": "json_object",
+    "max_tokens": 6144,
+    "temperature": 1.0,
+    "thinking": false
+  },
+  "runtime": {
+    "context_frame_budget": 128,
+    "max_active_tasks": 8,
+    "max_jobs": 32,
+    "background_concurrency": 2,
+    "max_attempts": 2,
+    "observation_interval": 0.25,
+    "visual_memory_enabled": true,
+    "profile_memory_enabled": false,
+    "input_buffer_frames": 8,
+    "memory_update_interval_rounds": 1,
+    "hierarchical_memory_enabled": true,
+    "structured_handoff_enabled": true,
+    "real_time_enabled": false,
+    "real_time_injection": false,
+    "real_time_timezone": "Asia/Shanghai",
+    "memory_on_rotation": true
+  },
+  "sampling": {
+    "fps": 1.0
+  },
+  "max_sessions": 8,
+  "retrieval_k": 8,
+  "embedding": {
+    "base_url": "http://127.0.0.1:8067/v1",
+    "model": "your-text-embedding-model",
+    "transport_attempts": 3
+  },
+  "transcription": {
+    "base_url": "http://127.0.0.1:8068/v1",
+    "model": "your-asr-model",
+    "timeout": 30,
+    "chunk_seconds": 1,
+    "segment_seconds": 10,
+    "max_queue": 32,
+    "max_attempts": 2,
+    "concurrency": 4,
+    "max_tokens": 512
+  },
+  "background": {
+    "base_url": "http://127.0.0.1:8069",
+    "timeout": 300
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "properties": {
+    "frame_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "bbox_1000": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000
+      },
+      "description": "[x1,y1,x2,y2], normalized 0..1000 on the referenced original frame; positive area required."
+    }
+  },
+  "required": [
+    "frame_id",
+    "bbox_1000"
+  ],
+  "additionalProperties": false,
+  "description": "Crop an original image already visible in this model context. Inspect a stored image first; coordinates are on the full original."
+}

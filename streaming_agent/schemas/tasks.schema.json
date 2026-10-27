@@ -1,0 +1,238 @@
+{
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "add"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "description": "Choose a new ID unique within this session. Use this exact ID for other operations on the task, including terminate in the same response. Do not reuse an existing or ended task ID."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Task goal or question, including relevant answer requirements. Faithful paraphrasing is allowed; choice options are stored separately."
+        },
+        "mode": {
+          "enum": [
+            "question",
+            "choice",
+            "watch_once",
+            "watch_repeat",
+            "watch_until_cancel",
+            "guidance"
+          ],
+          "description": "question: one current free-form answer; choice: one current option-based answer, with question text and labeled options required (paraphrasing allowed); guidance: ongoing stream assistance; watch_once: one future alert; watch_repeat: distinct recurring alerts; watch_until_cancel: monitor until user stops. Follow the session's required mode."
+        },
+        "options": {
+          "type": "object",
+          "minProperties": 2,
+          "propertyNames": {
+            "pattern": "^[A-Z]$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "description": "Required only for mode=choice. Map option labels to nonempty descriptions, e.g. {A:option text,B:option text}. Faithful paraphrasing is allowed; preserve label meanings when answering."
+        }
+      },
+      "required": [
+        "op",
+        "task_id",
+        "text",
+        "mode"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "choice"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "options"
+            ],
+            "properties": {
+              "text": {
+                "pattern": "\\S"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "options"
+              ]
+            },
+            "properties": {
+              "text": {
+                "maxLength": 4000
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "note"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "op",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "update"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Task goal or question, including relevant answer requirements. Faithful paraphrasing is allowed; choice options are stored separately."
+        },
+        "mode": {
+          "enum": [
+            "question",
+            "choice",
+            "watch_once",
+            "watch_repeat",
+            "watch_until_cancel",
+            "guidance"
+          ],
+          "description": "question: one current free-form answer; choice: one current option-based answer, with question text and labeled options required (paraphrasing allowed); guidance: ongoing stream assistance; watch_once: one future alert; watch_repeat: distinct recurring alerts; watch_until_cancel: monitor until user stops. Follow the session's required mode."
+        },
+        "options": {
+          "type": "object",
+          "minProperties": 2,
+          "propertyNames": {
+            "pattern": "^[A-Z]$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "description": "Required only for mode=choice. Map option labels to nonempty descriptions, e.g. {A:option text,B:option text}. Faithful paraphrasing is allowed; preserve label meanings when answering."
+        }
+      },
+      "required": [
+        "op",
+        "text",
+        "mode"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "choice"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "options"
+            ],
+            "properties": {
+              "text": {
+                "pattern": "\\S"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "options"
+              ]
+            },
+            "properties": {
+              "text": {
+                "maxLength": 4000
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "enum": [
+            "cancel",
+            "pause",
+            "resume",
+            "trigger",
+            "rearm",
+            "focus",
+            "wait_for_user"
+          ]
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "terminate"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+        }
+      },
+      "required": [
+        "op",
+        "task_id"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

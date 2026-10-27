@@ -1,0 +1,1572 @@
+{
+  "type": "object",
+  "properties": {
+    "memory": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "frame_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Optional visible original as visual evidence. Omit for independent text memory. Only selects the image / object box source, never the event start. No frame is auto-selected; required when supplying an object box."
+          },
+          "start_frame_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Optional first visible original frame of the event/change, independent of frame_id. Earlier reviewed frames must be covered by the existing active path or another initial record. Attaches no image by itself."
+          },
+          "activity": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Current goal-directed episode, e.g. preparing dinner. Reassess from evidence; repeat the exact label only while the same activity continues.",
+            "pattern": "\\S",
+            "not": {
+              "enum": [
+                "Unclassified activity",
+                "unknown",
+                "unchanged",
+                "same",
+                "N/A",
+                "未分类",
+                "未知",
+                "同上",
+                "不变"
+              ]
+            }
+          },
+          "phase": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Current meaningful stage of that activity, e.g. preparing ingredients or cooking. Update when the subgoal changes; a location alone is not a phase.",
+            "pattern": "\\S",
+            "not": {
+              "enum": [
+                "Unclassified phase",
+                "unknown",
+                "unchanged",
+                "same",
+                "N/A",
+                "未分类",
+                "未知",
+                "同上",
+                "不变"
+              ]
+            }
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Concrete currently observed action, e.g. slicing ginger or rinsing a pot. Must agree with note; update when the action changes.",
+            "pattern": "\\S",
+            "not": {
+              "enum": [
+                "Unclassified action",
+                "unknown",
+                "unchanged",
+                "same",
+                "N/A",
+                "未分类",
+                "未知",
+                "同上",
+                "不变"
+              ]
+            }
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "description": "New event, state/result or useful fact consistent with the declared activity/phase/action. Do not repeat an unchanged scene. Use memory:[] when there is no change or new information; do not hide a changed action or stage only in note."
+          },
+          "place": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional stable place name, e.g. kitchen. Omit if unchanged."
+          },
+          "entities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                },
+                "bbox_1000": {
+                  "type": "array",
+                  "minItems": 4,
+                  "maxItems": 4,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000
+                  }
+                },
+                "new_instance": {
+                  "type": "boolean"
+                }
+              },
+              "required": [],
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "required": [
+                    "name"
+                  ],
+                  "not": {
+                    "required": [
+                      "id"
+                    ]
+                  }
+                },
+                {
+                  "required": [
+                    "id"
+                  ],
+                  "not": {
+                    "required": [
+                      "name"
+                    ]
+                  }
+                }
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 16
+          },
+          "new": {
+            "enum": [
+              "activity",
+              "phase",
+              "action"
+            ],
+            "description": "Only for a distinct new occurrence with the SAME label. Ordinary label changes already open a new node."
+          },
+          "refine": {
+            "enum": [
+              "activity",
+              "phase",
+              "action"
+            ],
+            "description": "Improve the label of the SAME ongoing node, preserving its ID and children. Supply the named level's label; ordinary transitions do not use refine."
+          },
+          "end_activity": {
+            "type": "boolean",
+            "const": true,
+            "description": "Ends the activity NAMED IN THIS RECORD after the current observation cutoff. Usually omit. For a transition use the next activity with start_frame_id; the harness automatically closes the previous path. Never attach this flag to the new activity to mean that the old one ended, or add a redundant closing record."
+          }
+        },
+        "required": [
+          "activity",
+          "phase",
+          "action",
+          "note"
+        ],
+        "additionalProperties": false,
+        "anyOf": [
+          {
+            "required": [
+              "activity"
+            ]
+          },
+          {
+            "required": [
+              "phase"
+            ]
+          },
+          {
+            "required": [
+              "action"
+            ]
+          },
+          {
+            "required": [
+              "note"
+            ]
+          },
+          {
+            "required": [
+              "place"
+            ]
+          },
+          {
+            "required": [
+              "entities"
+            ]
+          },
+          {
+            "required": [
+              "end_activity"
+            ]
+          }
+        ],
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "entities"
+              ],
+              "properties": {
+                "entities": {
+                  "contains": {
+                    "required": [
+                      "bbox_1000"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "frame_id"
+              ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "refine"
+              ],
+              "properties": {
+                "refine": {
+                  "const": "activity"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "activity"
+              ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "refine"
+              ],
+              "properties": {
+                "refine": {
+                  "const": "phase"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "phase"
+              ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "refine"
+              ],
+              "properties": {
+                "refine": {
+                  "const": "action"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "action"
+              ]
+            }
+          }
+        ]
+      },
+      "maxItems": 16
+    },
+    "speech": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 6000,
+      "default": "",
+      "description": "User-facing text as a JSON string. Empty string or omitted speech means silence; task operations own lifecycle."
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "add"
+              },
+              "task_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                "description": "Choose a new ID unique within this session. Use this exact ID for other operations on the task, including terminate in the same response. Do not reuse an existing or ended task ID."
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Task goal or question, including relevant answer requirements. Faithful paraphrasing is allowed; choice options are stored separately."
+              },
+              "mode": {
+                "enum": [
+                  "question",
+                  "choice",
+                  "watch_once",
+                  "watch_repeat",
+                  "watch_until_cancel",
+                  "guidance"
+                ],
+                "description": "question: one current free-form answer; choice: one current option-based answer, with question text and labeled options required (paraphrasing allowed); guidance: ongoing stream assistance; watch_once: one future alert; watch_repeat: distinct recurring alerts; watch_until_cancel: monitor until user stops. Follow the session's required mode."
+              },
+              "options": {
+                "type": "object",
+                "minProperties": 2,
+                "propertyNames": {
+                  "pattern": "^[A-Z]$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "description": "Required only for mode=choice. Map option labels to nonempty descriptions, e.g. {A:option text,B:option text}. Faithful paraphrasing is allowed; preserve label meanings when answering."
+              }
+            },
+            "required": [
+              "op",
+              "task_id",
+              "text",
+              "mode"
+            ],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "choice"
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "options"
+                  ],
+                  "properties": {
+                    "text": {
+                      "pattern": "\\S"
+                    }
+                  }
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "options"
+                    ]
+                  },
+                  "properties": {
+                    "text": {
+                      "maxLength": 4000
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "note"
+              },
+              "task_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "op",
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "update"
+              },
+              "task_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Task goal or question, including relevant answer requirements. Faithful paraphrasing is allowed; choice options are stored separately."
+              },
+              "mode": {
+                "enum": [
+                  "question",
+                  "choice",
+                  "watch_once",
+                  "watch_repeat",
+                  "watch_until_cancel",
+                  "guidance"
+                ],
+                "description": "question: one current free-form answer; choice: one current option-based answer, with question text and labeled options required (paraphrasing allowed); guidance: ongoing stream assistance; watch_once: one future alert; watch_repeat: distinct recurring alerts; watch_until_cancel: monitor until user stops. Follow the session's required mode."
+              },
+              "options": {
+                "type": "object",
+                "minProperties": 2,
+                "propertyNames": {
+                  "pattern": "^[A-Z]$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "description": "Required only for mode=choice. Map option labels to nonempty descriptions, e.g. {A:option text,B:option text}. Faithful paraphrasing is allowed; preserve label meanings when answering."
+              }
+            },
+            "required": [
+              "op",
+              "text",
+              "mode"
+            ],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "choice"
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "options"
+                  ],
+                  "properties": {
+                    "text": {
+                      "pattern": "\\S"
+                    }
+                  }
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "options"
+                    ]
+                  },
+                  "properties": {
+                    "text": {
+                      "maxLength": 4000
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "enum": [
+                  "cancel",
+                  "pause",
+                  "resume",
+                  "trigger",
+                  "rearm",
+                  "focus",
+                  "wait_for_user"
+                ]
+              },
+              "task_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "terminate"
+              },
+              "task_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+              }
+            },
+            "required": [
+              "op",
+              "task_id"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "maxItems": 16,
+      "default": []
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "keyframe_write"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "frame_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "related_frame_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "description": "Additional visible original evidence. The object.view.frame_id is included automatically after validation; no need to repeat it here."
+                  },
+                  "event": {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Required brief observation for every write, including appends and corrections."
+                      },
+                      "event_id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                      },
+                      "actor": {
+                        "type": "string",
+                        "enum": [
+                          "wearer",
+                          "other",
+                          "unknown"
+                        ],
+                        "default": "unknown"
+                      },
+                      "object": {
+                        "description": "Choose entity_id OR description. Optional view must contain its own frame_id and bbox_1000.",
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "entity_id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "view": {
+                                "type": "object",
+                                "properties": {
+                                  "frame_id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "bbox_1000": {
+                                    "type": "array",
+                                    "minItems": 4,
+                                    "maxItems": 4,
+                                    "items": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 1000
+                                    },
+                                    "description": "[x1,y1,x2,y2], normalized 0..1000 on the referenced original frame; positive area required."
+                                  }
+                                },
+                                "required": [
+                                  "frame_id",
+                                  "bbox_1000"
+                                ],
+                                "additionalProperties": false,
+                                "description": "Persist the full original and box. ONLY these cropped pixels are embedded for visual retrieval."
+                              }
+                            },
+                            "required": [
+                              "entity_id"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "description": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "view": {
+                                "type": "object",
+                                "properties": {
+                                  "frame_id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "bbox_1000": {
+                                    "type": "array",
+                                    "minItems": 4,
+                                    "maxItems": 4,
+                                    "items": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 1000
+                                    },
+                                    "description": "[x1,y1,x2,y2], normalized 0..1000 on the referenced original frame; positive area required."
+                                  }
+                                },
+                                "required": [
+                                  "frame_id",
+                                  "bbox_1000"
+                                ],
+                                "additionalProperties": false,
+                                "description": "Persist the full original and box. ONLY these cropped pixels are embedded for visual retrieval."
+                              }
+                            },
+                            "required": [
+                              "description"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "place": {
+                        "description": "Choose exactly one: entity_id reuses a returned entity; description creates a new candidate. Never send both.",
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "entity_id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              }
+                            },
+                            "required": [
+                              "entity_id"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "description": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "description"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "action": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "state_changes": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "attribute": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "before": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "after": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "attribute",
+                            "before",
+                            "after"
+                          ],
+                          "additionalProperties": false,
+                          "anyOf": [
+                            {
+                              "properties": {
+                                "before": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            {
+                              "properties": {
+                                "after": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          ]
+                        },
+                        "minItems": 1,
+                        "description": "Changes to an associated object's state. A new event must provide object; record general activity in text/action instead."
+                      },
+                      "certainty": {
+                        "type": "string",
+                        "enum": [
+                          "observed",
+                          "inferred"
+                        ],
+                        "default": "observed"
+                      },
+                      "closed": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "New entries default closed; appends inherit. Describes the recorded episode, never task completion."
+                      },
+                      "corrects_entry_id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                      }
+                    },
+                    "required": [
+                      "text"
+                    ],
+                    "additionalProperties": false,
+                    "dependentRequired": {
+                      "corrects_entry_id": [
+                        "event_id"
+                      ]
+                    },
+                    "allOf": [
+                      {
+                        "if": {
+                          "required": [
+                            "state_changes"
+                          ],
+                          "not": {
+                            "required": [
+                              "event_id"
+                            ]
+                          }
+                        },
+                        "then": {
+                          "required": [
+                            "object"
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "frame_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "memory_retrieve"
+              },
+              "arguments": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4000
+                      },
+                      "image_query": {
+                        "type": "object",
+                        "properties": {
+                          "frame_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "bbox_1000": {
+                            "type": "array",
+                            "minItems": 4,
+                            "maxItems": 4,
+                            "items": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 1000
+                            },
+                            "description": "[x1,y1,x2,y2], normalized 0..1000 on the referenced original frame; positive area required."
+                          }
+                        },
+                        "required": [
+                          "frame_id",
+                          "bbox_1000"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Persist the full original and box. ONLY these cropped pixels are embedded for visual retrieval."
+                      },
+                      "filters": {
+                        "type": "object",
+                        "properties": {
+                          "event_id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                          },
+                          "object_id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                          },
+                          "place_id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                          },
+                          "time_range": {
+                            "type": "object",
+                            "properties": {
+                              "start": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "end": {
+                                "type": "number",
+                                "minimum": 0
+                              }
+                            },
+                            "required": [],
+                            "additionalProperties": false,
+                            "minProperties": 1
+                          },
+                          "relative_to": {
+                            "type": "object",
+                            "properties": {
+                              "event_id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                              },
+                              "relation": {
+                                "type": "string",
+                                "enum": [
+                                  "before",
+                                  "after",
+                                  "overlaps"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "event_id",
+                              "relation"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [],
+                        "additionalProperties": false,
+                        "minProperties": 1
+                      },
+                      "order": {
+                        "type": "string",
+                        "enum": [
+                          "relevance",
+                          "earliest",
+                          "latest"
+                        ],
+                        "default": "relevance"
+                      },
+                      "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 32,
+                        "default": 8
+                      },
+                      "neighbors": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 2,
+                        "default": 0
+                      },
+                      "include_images": {
+                        "type": "boolean",
+                        "default": true
+                      }
+                    },
+                    "required": [],
+                    "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "query"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "image_query"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "filters"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "image_query": {
+                        "type": "object",
+                        "properties": {
+                          "frame_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "bbox_1000": {
+                            "type": "array",
+                            "minItems": 4,
+                            "maxItems": 4,
+                            "items": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 1000
+                            }
+                          }
+                        },
+                        "required": [
+                          "frame_id",
+                          "bbox_1000"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "level": {
+                        "enum": [
+                          "activity",
+                          "phase",
+                          "action",
+                          "observation",
+                          "entity"
+                        ]
+                      },
+                      "node_id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                        "description": "Restrict search to this node's subtree. For direct navigation use memory_browse. Without query/image_query specify level explicitly."
+                      },
+                      "entity_id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                      },
+                      "order": {
+                        "enum": [
+                          "relevance",
+                          "earliest",
+                          "latest"
+                        ]
+                      },
+                      "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 32
+                      },
+                      "include_images": {
+                        "type": "boolean"
+                      },
+                      "time_range": {
+                        "type": "object",
+                        "properties": {
+                          "start": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "end": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [],
+                        "additionalProperties": false,
+                        "minProperties": 1
+                      },
+                      "wall_time": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "date": {
+                                "type": "string",
+                                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                              },
+                              "hour": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 23
+                              }
+                            },
+                            "required": [
+                              "date"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "start": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "end": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "start",
+                              "end"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "required": [],
+                    "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "query"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "image_query"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "node_id"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "entity_id"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "time_range"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "wall_time"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "memory_inspect"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "frame_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "minItems": 1,
+                    "maxItems": 32,
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "frame_ids"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "memory_expand"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "interaction_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32,
+                    "default": 8,
+                    "description": "Additional frames to sample uniformly within the interaction, excluding originals already visible in context."
+                  },
+                  "time": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "absolute": {
+                            "type": "object",
+                            "properties": {
+                              "start": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                              },
+                              "end": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                              }
+                            },
+                            "required": [
+                              "start",
+                              "end"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "absolute"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "relative": {
+                            "type": "object",
+                            "properties": {
+                              "start_ago": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                              },
+                              "end_ago": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                              }
+                            },
+                            "required": [
+                              "start_ago",
+                              "end_ago"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "relative"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ],
+                    "description": "Exact time lookup, never vector scoring. Absolute: ISO 8601 timestamps with timezone. Relative: ISO 8601 durations before the CURRENT observation time, oldest first; PT5M/PT5M means five minutes ago, PT5M/PT0S means the last five minutes. Equal endpoints query an instant."
+                  }
+                },
+                "required": [
+                  "interaction_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "memory_browse"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "node_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                  },
+                  "level": {
+                    "enum": [
+                      "activity",
+                      "phase",
+                      "action",
+                      "observation",
+                      "entity"
+                    ],
+                    "description": "Root catalog to list; use node_id instead to navigate a specific node."
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  },
+                  "time_range": {
+                    "type": "object",
+                    "properties": {
+                      "start": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "end": {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    },
+                    "required": [],
+                    "additionalProperties": false,
+                    "minProperties": 1
+                  },
+                  "wall_time": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "date": {
+                            "type": "string",
+                            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                          },
+                          "hour": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 23
+                          }
+                        },
+                        "required": [
+                          "date"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "start": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "end": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "start",
+                          "end"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": [],
+                "additionalProperties": false,
+                "not": {
+                  "required": [
+                    "node_id",
+                    "level"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "image_crop"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "frame_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "bbox_1000": {
+                    "type": "array",
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000
+                    },
+                    "description": "[x1,y1,x2,y2], normalized 0..1000 on the referenced original frame; positive area required."
+                  }
+                },
+                "required": [
+                  "frame_id",
+                  "bbox_1000"
+                ],
+                "additionalProperties": false,
+                "description": "Crop an original image already visible in this model context. Inspect a stored image first; coordinates are on the full original."
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "delegate"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "instruction": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000
+                  },
+                  "task_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                    "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+                  }
+                },
+                "required": [
+                  "instruction"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "profile_search"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "read_result"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "job_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 6000
+                  }
+                },
+                "required": [
+                  "job_id",
+                  "offset",
+                  "limit"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "maxItems": 8,
+      "default": []
+    },
+    "preferences": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "remember"
+              },
+              "key": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1200
+              },
+              "category": {
+                "enum": [
+                  "preference",
+                  "feedback",
+                  "fact"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "key",
+              "value",
+              "category"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "forget"
+              },
+              "key": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              }
+            },
+            "required": [
+              "op",
+              "key"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "maxItems": 8,
+      "default": []
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

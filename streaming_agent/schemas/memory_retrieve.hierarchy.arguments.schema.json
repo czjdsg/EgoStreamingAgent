@@ -1,0 +1,157 @@
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string",
+      "minLength": 1
+    },
+    "image_query": {
+      "type": "object",
+      "properties": {
+        "frame_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "bbox_1000": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000
+          }
+        }
+      },
+      "required": [
+        "frame_id",
+        "bbox_1000"
+      ],
+      "additionalProperties": false
+    },
+    "level": {
+      "enum": [
+        "activity",
+        "phase",
+        "action",
+        "observation",
+        "entity"
+      ]
+    },
+    "node_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+      "description": "Restrict search to this node's subtree. For direct navigation use memory_browse. Without query/image_query specify level explicitly."
+    },
+    "entity_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+    },
+    "order": {
+      "enum": [
+        "relevance",
+        "earliest",
+        "latest"
+      ]
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32
+    },
+    "include_images": {
+      "type": "boolean"
+    },
+    "time_range": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "wall_time": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "date": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "hour": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 23
+            }
+          },
+          "required": [
+            "date"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "string",
+              "minLength": 1
+            },
+            "end": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": [],
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "query"
+      ]
+    },
+    {
+      "required": [
+        "image_query"
+      ]
+    },
+    {
+      "required": [
+        "node_id"
+      ]
+    },
+    {
+      "required": [
+        "entity_id"
+      ]
+    },
+    {
+      "required": [
+        "time_range"
+      ]
+    },
+    {
+      "required": [
+        "wall_time"
+      ]
+    }
+  ]
+}

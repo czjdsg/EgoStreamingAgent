@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "instruction": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8000
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+      "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+    }
+  },
+  "required": [
+    "instruction"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,964 @@
+{
+  "type": "object",
+  "properties": {
+    "speech": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 6000,
+      "default": "",
+      "description": "User-facing text as a JSON string. Empty string or omitted speech means silence; task operations own lifecycle."
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "add"
+              },
+              "task_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                "description": "Choose a new ID unique within this session. Use this exact ID for other operations on the task, including terminate in the same response. Do not reuse an existing or ended task ID."
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Task goal or question, including relevant answer requirements. Faithful paraphrasing is allowed; choice options are stored separately."
+              },
+              "mode": {
+                "enum": [
+                  "question",
+                  "choice",
+                  "watch_once",
+                  "watch_repeat",
+                  "watch_until_cancel",
+                  "guidance"
+                ],
+                "description": "question: one current free-form answer; choice: one current option-based answer, with question text and labeled options required (paraphrasing allowed); guidance: ongoing stream assistance; watch_once: one future alert; watch_repeat: distinct recurring alerts; watch_until_cancel: monitor until user stops. Follow the session's required mode."
+              },
+              "options": {
+                "type": "object",
+                "minProperties": 2,
+                "propertyNames": {
+                  "pattern": "^[A-Z]$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "description": "Required only for mode=choice. Map option labels to nonempty descriptions, e.g. {A:option text,B:option text}. Faithful paraphrasing is allowed; preserve label meanings when answering."
+              }
+            },
+            "required": [
+              "op",
+              "task_id",
+              "text",
+              "mode"
+            ],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "choice"
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "options"
+                  ],
+                  "properties": {
+                    "text": {
+                      "pattern": "\\S"
+                    }
+                  }
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "options"
+                    ]
+                  },
+                  "properties": {
+                    "text": {
+                      "maxLength": 4000
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "note"
+              },
+              "task_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "op",
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "update"
+              },
+              "task_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Task goal or question, including relevant answer requirements. Faithful paraphrasing is allowed; choice options are stored separately."
+              },
+              "mode": {
+                "enum": [
+                  "question",
+                  "choice",
+                  "watch_once",
+                  "watch_repeat",
+                  "watch_until_cancel",
+                  "guidance"
+                ],
+                "description": "question: one current free-form answer; choice: one current option-based answer, with question text and labeled options required (paraphrasing allowed); guidance: ongoing stream assistance; watch_once: one future alert; watch_repeat: distinct recurring alerts; watch_until_cancel: monitor until user stops. Follow the session's required mode."
+              },
+              "options": {
+                "type": "object",
+                "minProperties": 2,
+                "propertyNames": {
+                  "pattern": "^[A-Z]$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "description": "Required only for mode=choice. Map option labels to nonempty descriptions, e.g. {A:option text,B:option text}. Faithful paraphrasing is allowed; preserve label meanings when answering."
+              }
+            },
+            "required": [
+              "op",
+              "text",
+              "mode"
+            ],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "choice"
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "options"
+                  ],
+                  "properties": {
+                    "text": {
+                      "pattern": "\\S"
+                    }
+                  }
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "options"
+                    ]
+                  },
+                  "properties": {
+                    "text": {
+                      "maxLength": 4000
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "enum": [
+                  "cancel",
+                  "pause",
+                  "resume",
+                  "trigger",
+                  "rearm",
+                  "focus",
+                  "wait_for_user"
+                ]
+              },
+              "task_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "terminate"
+              },
+              "task_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+              }
+            },
+            "required": [
+              "op",
+              "task_id"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "maxItems": 16,
+      "default": []
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "memory_retrieve"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "place": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "description": "Desired place; compared only with stored place text."
+                  },
+                  "activity": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "description": "Desired activity; compared only with stored activity text."
+                  },
+                  "interaction": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "description": "Desired interaction; compared with each stored interaction, taking the best match."
+                  },
+                  "entity": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "description": "Desired entity; compared with each stored entity, taking the best match."
+                  },
+                  "order": {
+                    "enum": [
+                      "relevance",
+                      "earliest",
+                      "latest"
+                    ]
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  },
+                  "time": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "absolute": {
+                            "type": "object",
+                            "properties": {
+                              "start": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                              },
+                              "end": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                              }
+                            },
+                            "required": [
+                              "start",
+                              "end"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "absolute"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "relative": {
+                            "type": "object",
+                            "properties": {
+                              "start_ago": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                              },
+                              "end_ago": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                              }
+                            },
+                            "required": [
+                              "start_ago",
+                              "end_ago"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "relative"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ],
+                    "description": "Exact time lookup, never vector scoring. Absolute: ISO 8601 timestamps with timezone. Relative: ISO 8601 durations before the CURRENT observation time, oldest first; PT5M/PT5M means five minutes ago, PT5M/PT0S means the last five minutes. Equal endpoints query an instant."
+                  }
+                },
+                "required": [],
+                "additionalProperties": false,
+                "anyOf": [
+                  {
+                    "required": [
+                      "place"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "activity"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "interaction"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "entity"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "time"
+                    ]
+                  }
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "memory_inspect"
+              },
+              "arguments": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "interaction_id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                      }
+                    },
+                    "required": [
+                      "interaction_id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "entity_id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                      },
+                      "frame_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S",
+                        "description": "Optional known reference image of this entity. Omit for its latest cited view."
+                      }
+                    },
+                    "required": [
+                      "entity_id"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "memory_expand"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "interaction_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32,
+                    "default": 8,
+                    "description": "Additional activity-context originals near this interaction's representative frames; not a model-labelled continuous event interval."
+                  },
+                  "time": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "absolute": {
+                            "type": "object",
+                            "properties": {
+                              "start": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                              },
+                              "end": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                              }
+                            },
+                            "required": [
+                              "start",
+                              "end"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "absolute"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "relative": {
+                            "type": "object",
+                            "properties": {
+                              "start_ago": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                              },
+                              "end_ago": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                              }
+                            },
+                            "required": [
+                              "start_ago",
+                              "end_ago"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "relative"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ],
+                    "description": "Exact time lookup, never vector scoring. Absolute: ISO 8601 timestamps with timezone. Relative: ISO 8601 durations before the CURRENT observation time, oldest first; PT5M/PT5M means five minutes ago, PT5M/PT0S means the last five minutes. Equal endpoints query an instant."
+                  }
+                },
+                "required": [
+                  "interaction_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "memory_browse"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "node_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                  },
+                  "level": {
+                    "enum": [
+                      "activity",
+                      "interaction",
+                      "entity",
+                      "place"
+                    ]
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  },
+                  "time": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "absolute": {
+                            "type": "object",
+                            "properties": {
+                              "start": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                              },
+                              "end": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                              }
+                            },
+                            "required": [
+                              "start",
+                              "end"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "absolute"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "relative": {
+                            "type": "object",
+                            "properties": {
+                              "start_ago": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                              },
+                              "end_ago": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                              }
+                            },
+                            "required": [
+                              "start_ago",
+                              "end_ago"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "relative"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ],
+                    "description": "Exact time lookup, never vector scoring. Absolute: ISO 8601 timestamps with timezone. Relative: ISO 8601 durations before the CURRENT observation time, oldest first; PT5M/PT5M means five minutes ago, PT5M/PT0S means the last five minutes. Equal endpoints query an instant."
+                  }
+                },
+                "required": [],
+                "additionalProperties": false,
+                "not": {
+                  "required": [
+                    "node_id",
+                    "level"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "image_crop"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "frame_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "bbox_1000": {
+                    "type": "array",
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000
+                    },
+                    "description": "[x1,y1,x2,y2], normalized 0..1000 on the referenced original frame; positive area required."
+                  }
+                },
+                "required": [
+                  "frame_id",
+                  "bbox_1000"
+                ],
+                "additionalProperties": false,
+                "description": "Crop an original image already visible in this model context. Inspect a stored image first; coordinates are on the full original."
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "delegate"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "instruction": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000
+                  },
+                  "task_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                    "description": "ID of an existing task or an earlier add in this same response. Required for terminate; other operations may omit it only when unambiguous."
+                  }
+                },
+                "required": [
+                  "instruction"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "profile_search"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "const": "read_result"
+              },
+              "arguments": {
+                "type": "object",
+                "properties": {
+                  "job_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 6000
+                  }
+                },
+                "required": [
+                  "job_id",
+                  "offset",
+                  "limit"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "maxItems": 8,
+      "default": []
+    },
+    "preferences": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "remember"
+              },
+              "key": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1200
+              },
+              "category": {
+                "enum": [
+                  "preference",
+                  "feedback",
+                  "fact"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "key",
+              "value",
+              "category"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "forget"
+              },
+              "key": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              }
+            },
+            "required": [
+              "op",
+              "key"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "maxItems": 8,
+      "default": []
+    },
+    "memory": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "place": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current observed location. Null when the location is genuinely unknown; omit to retain it."
+          },
+          "activity": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Short first-person meaningful goal, beginning with I or 我. Keep the exact current label while the same goal continues; do not rename it for a new substep, carried object or context window."
+          },
+          "interactions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "description": "A concise first-person important interaction or result."
+                },
+                "representative_frame_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "uniqueItems": true,
+                  "maxItems": 3,
+                  "description": "Zero to three observed originals belonging to this activity. Select evidence only; no interaction endpoints or ongoing state."
+                }
+              },
+              "required": [
+                "text",
+                "representative_frame_ids"
+              ],
+              "additionalProperties": false
+            },
+            "description": "Important facts with up to three representative originals each. Omit or [] adds no interaction; it does not end or extend an interaction interval."
+          },
+          "entities": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "frame_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "name",
+                "frame_id"
+              ],
+              "additionalProperties": false
+            },
+            "description": "Important entity and one actually observed evidence frame. No image data or box; harness already archives every original."
+          },
+          "refine_activity": {
+            "type": "boolean",
+            "const": true,
+            "description": "Correct the description of the SAME ongoing activity, preserving its ID. Real changes use an ordinary activity update."
+          },
+          "through_frame": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Activity boundary for a NON-FINAL segment. The last activity always stays active and is extended through the review end, whether this field is supplied or omitted."
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "minProperties": 1,
+        "dependentRequired": {
+          "refine_activity": [
+            "activity"
+          ]
+        }
+      }
+    }
+  },
+  "required": [
+    "memory"
+  ],
+  "additionalProperties": false
+}

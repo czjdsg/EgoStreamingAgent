@@ -1,0 +1,99 @@
+{
+  "type": "object",
+  "properties": {
+    "place": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Current observed location. Null when the location is genuinely unknown; omit to retain it."
+    },
+    "activity": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Short first-person meaningful goal, beginning with I or 我. Keep the exact current label while the same goal continues; do not rename it for a new substep, carried object or context window."
+    },
+    "interactions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "A concise first-person important interaction or result."
+          },
+          "representative_frame_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "uniqueItems": true,
+            "maxItems": 3,
+            "description": "Zero to three observed originals belonging to this activity. Select evidence only; no interaction endpoints or ongoing state."
+          }
+        },
+        "required": [
+          "text",
+          "representative_frame_ids"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Important facts with up to three representative originals each. Omit or [] adds no interaction; it does not end or extend an interaction interval."
+    },
+    "entities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "frame_id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "name",
+          "frame_id"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Important entity and one actually observed evidence frame. No image data or box; harness already archives every original."
+    },
+    "refine_activity": {
+      "type": "boolean",
+      "const": true,
+      "description": "Correct the description of the SAME ongoing activity, preserving its ID. Real changes use an ordinary activity update."
+    },
+    "through_frame": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Activity boundary for a NON-FINAL segment. The last activity always stays active and is extended through the review end, whether this field is supplied or omitted."
+    }
+  },
+  "required": [],
+  "additionalProperties": false,
+  "minProperties": 1,
+  "dependentRequired": {
+    "refine_activity": [
+      "activity"
+    ]
+  }
+}

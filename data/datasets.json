@@ -1,0 +1,768 @@
+{
+  "checked_at": "2026-10-27",
+  "scope": "Metadata and authored mapping notes only; no dataset samples are redistributed. Reported scales are not full local row counts.",
+  "datasets": [
+    {
+      "id": "onestreamer",
+      "title": "OneStreamer-1M",
+      "role": "training",
+      "checked_at": "2026-10-27",
+      "repo_id": "MCG-NJU/OneStreamer-1M",
+      "repo_type": "dataset",
+      "revision": "1e1de4be8a36a1db42ef824e08993c38c275d3a0",
+      "downloadable_via_helper": true,
+      "note": "优先：提醒、QA、显式时机；caption须按当前窗口记忆重标。",
+      "source_urls": [
+        "https://huggingface.co/datasets/MCG-NJU/OneStreamer-1M",
+        "https://huggingface.co/datasets/yyd7/OneStreamer-Core-SourceVideo"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false,
+      "license_notes": [
+        "卡片标apache-2.0；原视频与第三方来源仍适用各自条款，不能自动扩展为全部媒体Apache。",
+        "媒体卡未声明统一许可，明确按原数据集条款；有些为处理片段或从帧重建。"
+      ],
+      "mapping": [
+        {
+          "source_field": "timeline[type=response/answer].text",
+          "target_field": "speech",
+          "classification": "direct",
+          "reason": "可保留原答案/提醒文字；仅是文本监督，不包含任务结束、工具使用或真实交付回执。"
+        },
+        {
+          "source_field": "timeline[type=silence/standby]",
+          "target_field": "省略speech或speech=\"\"",
+          "classification": "derived",
+          "reason": "按原标注覆盖的时间置沉默；Standby是等待视觉证据，不能改成tasks.wait_for_user；未标时刻不补负例。"
+        },
+        {
+          "source_field": "prompts[].at/text/kind/prompt_id",
+          "target_field": "用户输入；tasks.add.text/task_id/mode",
+          "classification": "relabel",
+          "reason": "用户文本可作输入；任务类型/注册/取消/结束需新标。source id/prompt id不是全会话唯一模型task_id，add必须由模型声明唯一ID。"
+        },
+        {
+          "source_field": "video_path/media_type/sequence/video_ranges；timeline.at",
+          "target_field": "harness采帧输入与视频时间",
+          "classification": "derived",
+          "reason": "按媒体FPS/片段offset恢复因果前缀；at是观测窗口端点，不是事件真实起止。frame/time ID由harness分配，不写成模型memory时间。"
+        },
+        {
+          "source_field": "timeline[type=observe/summary].text",
+          "target_field": "memory[].interactions[].text；place/activity",
+          "classification": "relabel",
+          "reason": "内部caption不是speech，也不是第一人称活动标签。需在memory_update边界重组整窗并重标地点/活动；第三人称体育叙述不能只换代词。"
+        },
+        {
+          "source_field": "caption关联时间点与源帧",
+          "target_field": "interactions[].representative_frame_ids；entities[].name/frame_id",
+          "classification": "relabel",
+          "reason": "原数据无代表帧和实体身份gold。只能在真实已观察原图中选0–3帧，实体按证据重标；不从少量帧推出交互连续区间。"
+        },
+        {
+          "source_field": "历史QA答案/文字caption记忆",
+          "target_field": "tools.memory_retrieve/browse/inspect/expand/image_crop",
+          "classification": "unavailable",
+          "reason": "无当前结构化工具参数、回执、检索到的活动/交互/实体ID与读后决策轨迹；历史回答不等于检索动作gold。"
+        },
+        {
+          "source_field": "原状态与prompt关系",
+          "target_field": "tasks.trigger/rearm/terminate/cancel/focus；delegate/profile_search",
+          "classification": "unavailable",
+          "reason": "没有harness生命周期、后台委派、用户档案操作gold；不能用文件名with_tool或训练数据来源推断工具轨迹。"
+        }
+      ],
+      "missing_supervision": [
+        "窗口末的第一人称地点、活动分段、关键交互/实体、0–3个代表原图与跨窗增量更新。",
+        "全会话唯一模型task_id、任务注册/触发/重复提醒/结束/取消，以及speech实际交付后生命周期。",
+        "结构化记忆工具调用与回执、缺证据后的读取/裁剪/再回答、后台委派和profile动作。",
+        "统一可重建媒体映射、逐视频音轨/offset核验；其他collection与Core媒体来源不同。",
+        "原始loss mask与采样策略在公共metadata中被移除；不能从公版timeline还原其原训练目标权重。"
+      ]
+    },
+    {
+      "id": "onestreamer-media",
+      "title": "OneStreamer-Core source media",
+      "role": "media",
+      "checked_at": "2026-10-27",
+      "repo_id": "yyd7/OneStreamer-Core-SourceVideo",
+      "repo_type": "dataset",
+      "revision": "4317979a0d9b741620459943f3b4d5f0b8c8fe30",
+      "downloadable_via_helper": true,
+      "note": "按manifest选所需媒体分片；不默认下载全部tar。",
+      "source_urls": [
+        "https://huggingface.co/datasets/MCG-NJU/OneStreamer-1M",
+        "https://huggingface.co/datasets/yyd7/OneStreamer-Core-SourceVideo"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false,
+      "license_notes": [
+        "卡片标apache-2.0；原视频与第三方来源仍适用各自条款，不能自动扩展为全部媒体Apache。",
+        "媒体卡未声明统一许可，明确按原数据集条款；有些为处理片段或从帧重建。"
+      ],
+      "mapping": [
+        {
+          "source_field": "timeline[type=response/answer].text",
+          "target_field": "speech",
+          "classification": "direct",
+          "reason": "可保留原答案/提醒文字；仅是文本监督，不包含任务结束、工具使用或真实交付回执。"
+        },
+        {
+          "source_field": "timeline[type=silence/standby]",
+          "target_field": "省略speech或speech=\"\"",
+          "classification": "derived",
+          "reason": "按原标注覆盖的时间置沉默；Standby是等待视觉证据，不能改成tasks.wait_for_user；未标时刻不补负例。"
+        },
+        {
+          "source_field": "prompts[].at/text/kind/prompt_id",
+          "target_field": "用户输入；tasks.add.text/task_id/mode",
+          "classification": "relabel",
+          "reason": "用户文本可作输入；任务类型/注册/取消/结束需新标。source id/prompt id不是全会话唯一模型task_id，add必须由模型声明唯一ID。"
+        },
+        {
+          "source_field": "video_path/media_type/sequence/video_ranges；timeline.at",
+          "target_field": "harness采帧输入与视频时间",
+          "classification": "derived",
+          "reason": "按媒体FPS/片段offset恢复因果前缀；at是观测窗口端点，不是事件真实起止。frame/time ID由harness分配，不写成模型memory时间。"
+        },
+        {
+          "source_field": "timeline[type=observe/summary].text",
+          "target_field": "memory[].interactions[].text；place/activity",
+          "classification": "relabel",
+          "reason": "内部caption不是speech，也不是第一人称活动标签。需在memory_update边界重组整窗并重标地点/活动；第三人称体育叙述不能只换代词。"
+        },
+        {
+          "source_field": "caption关联时间点与源帧",
+          "target_field": "interactions[].representative_frame_ids；entities[].name/frame_id",
+          "classification": "relabel",
+          "reason": "原数据无代表帧和实体身份gold。只能在真实已观察原图中选0–3帧，实体按证据重标；不从少量帧推出交互连续区间。"
+        },
+        {
+          "source_field": "历史QA答案/文字caption记忆",
+          "target_field": "tools.memory_retrieve/browse/inspect/expand/image_crop",
+          "classification": "unavailable",
+          "reason": "无当前结构化工具参数、回执、检索到的活动/交互/实体ID与读后决策轨迹；历史回答不等于检索动作gold。"
+        },
+        {
+          "source_field": "原状态与prompt关系",
+          "target_field": "tasks.trigger/rearm/terminate/cancel/focus；delegate/profile_search",
+          "classification": "unavailable",
+          "reason": "没有harness生命周期、后台委派、用户档案操作gold；不能用文件名with_tool或训练数据来源推断工具轨迹。"
+        }
+      ],
+      "missing_supervision": [
+        "窗口末的第一人称地点、活动分段、关键交互/实体、0–3个代表原图与跨窗增量更新。",
+        "全会话唯一模型task_id、任务注册/触发/重复提醒/结束/取消，以及speech实际交付后生命周期。",
+        "结构化记忆工具调用与回执、缺证据后的读取/裁剪/再回答、后台委派和profile动作。",
+        "统一可重建媒体映射、逐视频音轨/offset核验；其他collection与Core媒体来源不同。",
+        "原始loss mask与采样策略在公共metadata中被移除；不能从公版timeline还原其原训练目标权重。"
+      ]
+    },
+    {
+      "id": "joyai",
+      "title": "JoyAI-VL-Interaction",
+      "role": "training",
+      "checked_at": "2026-10-27",
+      "repo_id": "jdopensource/JoyAI-VL-Interaction",
+      "repo_type": "dataset",
+      "revision": "6cf9b8383e0fcfeecfe8c12d44499b01b931c98e",
+      "downloadable_via_helper": true,
+      "note": "优先：回答/时机/委派入口；原视频另找回，后台回执须补。",
+      "source_urls": [
+        "https://huggingface.co/datasets/jdopensource/JoyAI-VL-Interaction",
+        "https://github.com/jd-opensource/JoyAI-VL-Interaction/blob/main/datasets/convert_data.py",
+        "https://arxiv.org/abs/2606.08615"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false,
+      "license_notes": [
+        "数据卡Apache-2.0；上游视频权利不因标注许可自动替换",
+        "仓库Apache-2.0",
+        "按前身及上游许可另核"
+      ],
+      "mapping": [
+        {
+          "source_field": "question[].content",
+          "target_field": "外部用户输入文本",
+          "classification": "direct",
+          "reason": "保留原文与来源；这是输入，不等同模型自动注册的task。"
+        },
+        {
+          "source_field": "question/response[].time",
+          "target_field": "观测输入video_time与响应事件调度",
+          "classification": "derived",
+          "reason": "保留原精度与组索引；官方parse_times用int(float)截小数、同秒dict赋值会覆盖事件，不能无审查照搬。不同batch边界量化也要显式记录。"
+        },
+        {
+          "source_field": "response[].content（无delegation标记）",
+          "target_field": "speech:string",
+          "classification": "direct",
+          "reason": "纯文本可保留；不把内容相似等同证据已到。"
+        },
+        {
+          "source_field": "官方转换的</silence>",
+          "target_field": "speech:\"\" / silence监督",
+          "classification": "relabel",
+          "reason": "raw只有稀疏回应点；未列回应秒的静默是作者转换假设。需先确认任务范围/完整标注，再构造弱负例，未确认时mask。"
+        },
+        {
+          "source_field": "content内</delegation>前后两段",
+          "target_field": "speech + tools[name=\"delegate\"].arguments.instruction",
+          "classification": "derived",
+          "reason": "可拆用户过渡话术和后台指令；但当前实际enabled_tools没有delegate，必须先启用后台或隔离此子集。"
+        },
+        {
+          "source_field": "task_type + query + response分组",
+          "target_field": "tasks.add/trigger/rearm/terminate及task_id",
+          "classification": "relabel",
+          "reason": "task_type不是任务生命周期；ID须派生并自声明，模式/条件清除/终止时机需补标。终止与工具进度独立。"
+        },
+        {
+          "source_field": "video_name/source及抽帧文件名",
+          "target_field": "memory.interactions.representative_frame_ids / entities.frame_id",
+          "classification": "unavailable",
+          "reason": "没有harness已观察原图ID；需采帧/归档manifest联结，不能按秒猜。"
+        },
+        {
+          "source_field": "旁白/视觉问答内容",
+          "target_field": "窗口末place/activity/interactions/entities",
+          "classification": "relabel",
+          "reason": "不是第一人称记忆标注；须看128帧审阅窗分活动、选0–3代表帧、标实体，普通轮不写。"
+        },
+        {
+          "source_field": "无原生字段",
+          "target_field": "memory_retrieve/inspect/expand、工具回执、profile",
+          "classification": "unavailable",
+          "reason": "没有数据库ID、检索决策/结果、受信用户偏好操作；不能从正文补造。"
+        }
+      ],
+      "missing_supervision": [
+        "原始完整静默区间与标签coverage",
+        "任务模式和全生命周期操作",
+        "后台started/ready/error/result与实际交付",
+        "窗口记忆与真实frame-ID绑定",
+        "检索/inspect/expand及工具选择理由",
+        "显式profile和音频监督",
+        "全量去重及与目标eval视频隔离"
+      ]
+    },
+    {
+      "id": "venus",
+      "title": "Realtime-Venus HEARTBEAT",
+      "role": "training",
+      "checked_at": "2026-10-27",
+      "repo_id": "inclusionAI/Realtime-Venus",
+      "repo_type": "model",
+      "revision": "a1d95d3ac61416c8db34736b152241396850a6ed",
+      "downloadable_via_helper": true,
+      "note": "新公开Challenge：127371 train / 5200 dev；不是论文2.8M全量。",
+      "source_urls": [
+        "https://arxiv.org/abs/2609.13814v3",
+        "https://huggingface.co/inclusionAI/Realtime-Venus/blob/a1d95d3ac61416c8db34736b152241396850a6ed/data/HEARTBEAT_Challenge/track1/task1/train",
+        "https://huggingface.co/inclusionAI/Realtime-Venus/blob/a1d95d3ac61416c8db34736b152241396850a6ed/data/HEARTBEAT_Challenge/track1/task2/train",
+        "https://huggingface.co/inclusionAI/Realtime-Venus/blob/a1d95d3ac61416c8db34736b152241396850a6ed/data/HEARTBEAT_Challenge/track2/task1_video/train",
+        "https://huggingface.co/inclusionAI/Realtime-Venus/blob/a1d95d3ac61416c8db34736b152241396850a6ed/data/HEARTBEAT_Challenge/track2/task2_audio/train",
+        "https://huggingface.co/inclusionAI/Realtime-Venus/blob/a1d95d3ac61416c8db34736b152241396850a6ed/data/HEARTBEAT_Challenge/",
+        "https://github.com/inclusionAI/Realtime-Venus/tree/e53ae8d5bde92b30364b26f2e4c13c9db7a8ffea/frontend",
+        "https://github.com/inclusionAI/Realtime-Venus/tree/e53ae8d5bde92b30364b26f2e4c13c9db7a8ffea/harness",
+        "https://arxiv.org/abs/2609.13814v3"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false,
+      "license_notes": [
+        "各原始训练来源许可证未完整披露",
+        "HF根metadata/根LICENSE为Apache-2.0；HEARTBEAT README未另给数据/第三方音视频权利说明，模型卡要求另查所用数据条款。不能仅由模型license推定所有媒体可任意再分发。",
+        "GitHub代码Apache-2.0；媒体另核来源",
+        "Apache-2.0代码；test文字不证明原论文训练数据权利",
+        "合成原始来源/第三方媒体条款未完整列出"
+      ],
+      "mapping": [
+        {
+          "source_field": "track2.question[].content",
+          "target_field": "tasks.add.text",
+          "classification": "direct",
+          "reason": "保留原始用户监测指令；不能把第三人称caption改成用户第一人称事实。"
+        },
+        {
+          "source_field": "track2.question[].time / response[].time",
+          "target_field": "样本观察/目标事件的video_time",
+          "classification": "derived",
+          "reason": "时间是源音视频相对秒数；按实际采样网格/批次对齐，不能当墙钟或推理耗时。speech JSON本身无timestamp字段。"
+        },
+        {
+          "source_field": "track2.response[].content；track1/task2.messages[role=assistant].text",
+          "target_field": "speech",
+          "classification": "direct",
+          "reason": "可原文搬运参考回复；必须保留其原标注身份，不称为本地模型输出。"
+        },
+        {
+          "source_field": "track1/task2.messages[].word_timestamps、start_time/end_time",
+          "target_field": "分块speech目标及发言起止sidecar",
+          "classification": "derived",
+          "reason": "按同一时钟切片可保留词级时机；不能把整个未来回复在首词开始时全部泄漏给输入。"
+        },
+        {
+          "source_field": "track1/task1.prompt/options/answer",
+          "target_field": "choice任务题干/选项及参考speech答案",
+          "classification": "direct",
+          "reason": "真实18K train为动作/内容四选一；只覆盖离线选择，不等于开放式语音生成轨迹。"
+        },
+        {
+          "source_field": "sample_id/id",
+          "target_field": "tasks.add.task_id",
+          "classification": "derived",
+          "reason": "源id只是样本id；转换器可生成合法且全会话唯一的T…标签，并写入模型目标。它不是源模型自声明的多任务ID。"
+        },
+        {
+          "source_field": "监测指令语义，如whenever/first time",
+          "target_field": "tasks.add.mode=watch_repeat/watch_once；trigger/rearm",
+          "classification": "relabel",
+          "reason": "模式需规则+人工核验；源数据未标我们的触发/重置生命周期，不由响应条数直接决定。"
+        },
+        {
+          "source_field": "behavior.events cut / backchannel / expected_action",
+          "target_field": "任务cancel/pause/resume/update/focus或wait_for_user",
+          "classification": "relabel",
+          "reason": "停止当前语音与取消任务不同。cut不能自动映射tasks.cancel；需补意图与目标task_id。"
+        },
+        {
+          "source_field": "源最后一句、视频结束、response.time",
+          "target_field": "tasks.terminate与真实delivery receipt",
+          "classification": "unavailable",
+          "reason": "样本没有目标任务终结/播放回执；不能把说完或流结束等同完成交付。"
+        },
+        {
+          "source_field": "论文私有delegate/backend；运行时work_id",
+          "target_field": "tools.delegate(arguments.task_id,instruction)",
+          "classification": "relabel",
+          "reason": "论文有委托配方，代码有runtime作业；本次实际train字段未给同等委托目标。源work_id由runtime分配，不能直接当模型任务ID。当前target-contract enabled_tools也没有delegate。"
+        },
+        {
+          "source_field": "HEARTBEAT train字段",
+          "target_field": "job_id、接收/完成回执、read_result、任务结束后工具回注",
+          "classification": "unavailable",
+          "reason": "已读四个分区字段表没有job/call/result/ack/交付字段，需真实工具交互采集或经标注的轨迹生成。"
+        },
+        {
+          "source_field": "media时间/fps",
+          "target_field": "实际observed frame_id",
+          "classification": "derived",
+          "reason": "必须先从真实媒体按采样器产生已观察原图ID。本次未取媒体，所以不生成任何f…引用。"
+        },
+        {
+          "source_field": "response文本与视觉媒体",
+          "target_field": "窗口末memory.place/activity/interactions/entities",
+          "classification": "relabel",
+          "reason": "对外回答不等于第一人称记忆。需按128帧窗口看真实证据补地点/活动/关键交互/实体，并仅填0–3个已观察代表帧。"
+        },
+        {
+          "source_field": "无历史检索/画像字段",
+          "target_field": "memory_retrieve/inspect/expand与preferences/profile_search",
+          "classification": "unavailable",
+          "reason": "未给结构化检索条件、命中证据、检查图像动作或持久用户偏好；不能从assistant角色/音色推定。"
+        }
+      ],
+      "missing_supervision": [
+        "模型自声明多任务ID及每条用户请求、回复、工具的task归属；sample_id不提供这些。",
+        "任务terminate独立于工具排队/运行/完成；任务结束后返回的工具结果不能隐式重开任务。",
+        "后台接收/执行成功或失败、过时结果、取消后结果、分页read_result、播放确认与最终正式答案锁。",
+        "窗口末第一人称place/activity、精简交互、0–3代表原图及实体frame_id；相邻窗口继续/切活动判断。",
+        "结构化memory_retrieve(time/place/activity/interaction/entity)与inspect/expand证据链；偏好记忆。",
+        "全量缺省沉默的穷尽性、真实媒体与标注的时钟核验；不能由四条样本估计可转换百分比。"
+      ],
+      "allowed_prefixes": [
+        "data/",
+        "examples/heartbeat_access.py",
+        "README",
+        "LICENSE",
+        "LEGAL"
+      ]
+    },
+    {
+      "id": "moss-preview",
+      "title": "Realtime-QA-100K (MOSS-Video-Preview)",
+      "role": "training",
+      "checked_at": "2026-10-27",
+      "repo_id": "OpenMOSS-Team/Realtime-QA-100K",
+      "repo_type": "dataset",
+      "revision": "18d85e174f2b361ece7803a04d2426e00340c07f",
+      "downloadable_via_helper": true,
+      "note": "同团队上游100K；不是MOSS-VL-Realtime本体0.56M。",
+      "source_urls": [
+        "https://arxiv.org/abs/2608.15045",
+        "https://github.com/OpenMOSS/MOSS-VL/blob/main/docs/open_source_datasets.md",
+        "https://github.com/OpenMOSS/MOSS-VL/blob/main/inference/realtime/data/aerial_xinjiang_tour_guide_30s.jsonl",
+        "https://huggingface.co/datasets/OpenMOSS-Team/Realtime-QA-100K"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false,
+      "license_notes": [
+        "本体数据许可未核实；模型/代码许可证不自动适用于训练数据。",
+        "各来源条款独立；不能以项目代码许可统一覆盖。",
+        "demo媒体仓没有许可卡；不得把模型Apache/MIT等许可套给全部视频。",
+        "标注CC-BY-NC-4.0；视频遵原上传者/平台条款。"
+      ],
+      "mapping": [
+        {
+          "source_field": "本体0.56M训练样本",
+          "target_field": "全部target行为gold",
+          "classification": "unavailable",
+          "reason": "没有取得本体数据；论文配方不能转成实际训练行。以下可执行映射专指已取得的上游100K样本。"
+        },
+        {
+          "source_field": "100K messages[user].content",
+          "target_field": "用户输入；tasks.add.text/mode/task_id",
+          "classification": "relabel",
+          "reason": "可保留用户话语；提问时刻可由交错顺序推导。持续修订的常驻问题需明确guidance/watch_repeat等生命周期，不能第一答就terminate；task_id由模型声明。"
+        },
+        {
+          "source_field": "100K video.video_id /frame_timestamps；assistant内<|video|>",
+          "target_field": "harness视频输入和采样时间",
+          "classification": "derived",
+          "reason": "按一一对应的video token恢复帧输入，绝不能把这些token播进speech。当前真实样本6↔6；实际f-ID仍由harness在媒体采样归档后给出。"
+        },
+        {
+          "source_field": "100K assistant中非控制标记的文本片段",
+          "target_field": "speech",
+          "classification": "direct",
+          "reason": "原文可保留，跨帧生成仍分段；只验证结构，未下载视频确认文字是否与证据相符。"
+        },
+        {
+          "source_field": "100K <|silence|>及跨帧输出顺序",
+          "target_field": "speech时序/沉默",
+          "classification": "derived",
+          "reason": "结合frame_timestamps解释等待/回复结束；不能无条件把所有缺文本时间补负例或将后文完整答案提前。"
+        },
+        {
+          "source_field": "100K video.category/subcategory；答案中的对象/事件",
+          "target_field": "memory.place/activity/interactions/entities",
+          "classification": "relabel",
+          "reason": "主题分类不是地点/第一人称活动；答案不是窗口记忆。需视觉核验、分窗、实体身份与0–3代表原图标注。"
+        },
+        {
+          "source_field": "100K普通QA/答案演化",
+          "target_field": "tools.memory_retrieve/browse/inspect/expand/image_crop",
+          "classification": "unavailable",
+          "reason": "没有命名条件、工具回执、证据IDs和读取策略；长问题或答案更新不能替代工具gold。"
+        },
+        {
+          "source_field": "本体/100K公开语料已取得部分",
+          "target_field": "tasks完整生命周期；delegate；profile动作；原始audio",
+          "classification": "unavailable",
+          "reason": "无harness动作与回执监督；本体媒体未取得，100K只含视觉帧时间与文字。"
+        },
+        {
+          "source_field": "demo assistant全silence占位",
+          "target_field": "任何训练gold",
+          "classification": "unavailable",
+          "reason": "样例明确unlabeled/ignored；30秒占位不能成为30条负例，更不能推断模型成功沉默。"
+        }
+      ],
+      "missing_supervision": [
+        "本体0.56M的可下载标注/媒体manifest、split、许可与版本；205来源表不足以还原。",
+        "上游100K视频未随仓库发布，当前样本只核对文字/时间戳，没有音轨或视觉语义核验。",
+        "当前窗口边界记忆结构、第一人称活动/地点、实体身份与代表帧选择。",
+        "模型自声明task_id、任务模式与完整生命周期；多轮答案不能自动当作任务持续/结束gold。",
+        "所有harness工具调用与回执、后台委派、profile和音频行为监督。"
+      ]
+    },
+    {
+      "id": "mmduet2",
+      "title": "MMDuet2-data",
+      "role": "training",
+      "checked_at": "2026-10-27",
+      "repo_id": "wangyueqian/MMDuet2-data",
+      "repo_type": "dataset",
+      "revision": "76351147ddf0e625af5c5f0196a7ce5aa1909d5d",
+      "downloadable_via_helper": true,
+      "note": "公开SFT/RL；RL train7972/validation883，容许窗不等于唯一发言点。",
+      "source_urls": [
+        "https://huggingface.co/datasets/wangyueqian/MMDuet2-data/tree/main/sft",
+        "https://huggingface.co/datasets/wangyueqian/MMDuet2-data/tree/main/rl"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false,
+      "license_notes": [
+        "标注Apache-2.0，上游媒体另许可",
+        "Apache-2.0标注"
+      ],
+      "mapping": [
+        {
+          "source_field": "messages assistant.content=NO REPLY",
+          "target_field": "speech:\"\"",
+          "classification": "direct",
+          "reason": "已有显式不答标签，可语义映射；不把未列出的时刻补成NO REPLY。"
+        },
+        {
+          "source_field": "messages assistant.content（答案文本）",
+          "target_field": "speech:string",
+          "classification": "direct",
+          "reason": "保留原答复；nQnA需保留问题更替和此前可见上下文。"
+        },
+        {
+          "source_field": "RL prompt.last_image_time / model_pred_timestamps",
+          "target_field": "输入视频时刻 / 候选rollout网格",
+          "classification": "derived",
+          "reason": "last_image_time提供源时刻；model_pred_timestamps不是作答gold。SFT图序号不能替代timestamp manifest。"
+        },
+        {
+          "source_field": "reply_timespan",
+          "target_field": "响应可接受时间区间/奖励",
+          "classification": "derived",
+          "reason": "区间不等于最早可答点；不将区间内每帧强制开口。"
+        },
+        {
+          "source_field": "每次query/答案",
+          "target_field": "任务注册、更替、结束",
+          "classification": "relabel",
+          "reason": "多答案问题可能要持续观察；不能把每个非空speech都转terminate。"
+        },
+        {
+          "source_field": "images[].path",
+          "target_field": "harness原图ID/记忆代表帧",
+          "classification": "unavailable",
+          "reason": "先加载真实源帧、建立归档映射；不得用000001.jpg推f1或秒数。"
+        },
+        {
+          "source_field": "无原生字段",
+          "target_field": "窗口记忆/工具检索/委派/profile",
+          "classification": "unavailable",
+          "reason": "源chat/reward不含这些操作与结果。"
+        }
+      ],
+      "missing_supervision": [
+        "SFT逐帧源timestamp manifest",
+        "harness任务结束/清除条件/rearm",
+        "窗口记忆和已观察frame ID",
+        "所有工具与回执",
+        "用户偏好/音频"
+      ]
+    },
+    {
+      "id": "timechat",
+      "title": "TimeChat-Online-139K",
+      "role": "restricted_training",
+      "checked_at": "2026-10-27",
+      "repo_id": "yaolily/TimeChat-Online-139K",
+      "repo_type": "dataset",
+      "revision": "ad8242f05482e19daa3dc4d51968f6f0f1773b02",
+      "downloadable_via_helper": true,
+      "note": "仅按原始条款本地研究；不把原始或转换QA/caption再次发布。",
+      "source_urls": [
+        "https://huggingface.co/datasets/yaolily/TimeChat-Online-139K/blob/main/time_chat_online_139k_train_flt.jsonl",
+        "https://huggingface.co/datasets/yaolily/TimeChat-Online-139K/blob/main/annotations_caption_flt.jsonl"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false,
+      "license_notes": [
+        "仅非商业学术/教育，禁止工业/生产用途；明确禁止任何部分重发布或托管；上游另受限",
+        "同数据集条款及上游约束"
+      ],
+      "mapping": [
+        {
+          "source_field": "messages user/assistant content",
+          "target_field": "用户文本 / speech文本",
+          "classification": "direct",
+          "reason": "问答内容可保留，去除<video>只属输入模板适配。"
+        },
+        {
+          "source_field": "metadata.start_time/end_time",
+          "target_field": "源内容区间",
+          "classification": "derived",
+          "reason": "原生表示时间范围；抽样记录未说明它是query_time/answer_ready，不能直接给出触发秒点。"
+        },
+        {
+          "source_field": "caption.timestamp",
+          "target_field": "候选视觉观测时间",
+          "classification": "derived",
+          "reason": "有秒时间但仍需与真实媒体索引核对、确定clip偏移。"
+        },
+        {
+          "source_field": "caption.frame_id / videos帧名",
+          "target_field": "harness frame_id",
+          "classification": "unavailable",
+          "reason": "源局部编号与文件名不能按数字直接变fN；须注册真实observed original。"
+        },
+        {
+          "source_field": "caption文本",
+          "target_field": "窗口末第一人称记忆",
+          "classification": "relabel",
+          "reason": "常含第三人称/猜测句；需视觉审核、聚合活动/地点、挑代表帧并抽实体。"
+        },
+        {
+          "source_field": "无原生字段",
+          "target_field": "沉默负例/最早可答点/任务工具/profile",
+          "classification": "unavailable",
+          "reason": "缺失时机与动作不可凭格式填空；未知时刻mask。"
+        }
+      ],
+      "missing_supervision": [
+        "精确query/response事件及闭世界沉默覆盖",
+        "caption→第一人称活动/地点/交互/实体审阅",
+        "原图ID映射",
+        "任务生命周期及工具轨迹",
+        "profile与音频"
+      ]
+    },
+    {
+      "id": "egolife",
+      "title": "EgoLife / EgoLifeQA",
+      "role": "evaluation",
+      "checked_at": "2026-10-27",
+      "repo_id": "lmms-lab/EgoLife",
+      "repo_type": "dataset",
+      "revision": null,
+      "downloadable_via_helper": true,
+      "note": "A1_JAKE 500题仅作评测；原视频很大，按参与者/日期取用。",
+      "source_urls": [
+        "https://huggingface.co/datasets/lmms-lab/EgoLife/blob/main/EgoLifeQA/EgoLifeQA_A1_JAKE.json"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false,
+      "license_notes": [
+        "HF数据卡标MIT；代码仓库写S-Lab，原视频/第三方许可须分别核对"
+      ],
+      "mapping": [
+        {
+          "source_field": "question + choice_a..d",
+          "target_field": "用户选择题 / tasks.add.text/options",
+          "classification": "direct",
+          "reason": "题意和选项标签保留；task_id与注册动作仍是格式层派生。"
+        },
+        {
+          "source_field": "query_time.DAYn/HHMMSSFF",
+          "target_field": "视频回放query调度",
+          "classification": "derived",
+          "reason": "按实际源分片时钟和20fps FF解析，保留录制空档；不当真实ISO日期，不按十进制秒理解。"
+        },
+        {
+          "source_field": "answer",
+          "target_field": "评测答案key",
+          "classification": "direct",
+          "reason": "只入evaluator；正式模型答案必须是terminate同轮交付speech。"
+        },
+        {
+          "source_field": "target_time/keywords/reason",
+          "target_field": "评测证据参考",
+          "classification": "unavailable",
+          "reason": "不能变成模型输入或工具调用gold，否则泄漏答案/历史检索位置。"
+        },
+        {
+          "source_field": "无原生字段",
+          "target_field": "窗口记忆写入及检索/inspect/expand轨迹",
+          "classification": "relabel",
+          "reason": "需要独立人工/模型rollout标注；目标时间不是数据库ID或原图ID。"
+        },
+        {
+          "source_field": "need_audio/need_name",
+          "target_field": "评测切片与依赖标记",
+          "classification": "direct",
+          "reason": "它们说明题目需要的信号，不等于音频转写或profile监督。"
+        }
+      ],
+      "missing_supervision": [
+        "训练split（本资产仅评测）",
+        "逐秒沉默/主动开口gold",
+        "结构化窗口记忆及视觉证据ID",
+        "检索工具调用/结果/任务生命周期",
+        "显式profile变更"
+      ]
+    },
+    {
+      "id": "egomemreason",
+      "title": "EgoMemReason",
+      "role": "evaluation",
+      "checked_at": "2026-10-27",
+      "repo_id": null,
+      "repo_type": null,
+      "revision": null,
+      "downloadable_via_helper": false,
+      "note": "公开问题与隐藏/官方评分；需要匹配的EgoLife原片。",
+      "source_urls": [
+        "https://github.com/Ziyang412/EgoMemReason"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false
+    },
+    {
+      "id": "wearable",
+      "title": "Wearable AI 2026",
+      "role": "evaluation",
+      "checked_at": "2026-10-27",
+      "repo_id": "facebook/wearable-ai",
+      "repo_type": "dataset",
+      "revision": null,
+      "downloadable_via_helper": true,
+      "note": "EgoProactive/EgoConv/EgoLongQA；当前适配器支持，按官方权限获取。",
+      "source_urls": [
+        "https://huggingface.co/datasets/facebook/wearable-ai"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false
+    },
+    {
+      "id": "ovo",
+      "title": "OVO-Bench",
+      "role": "evaluation",
+      "checked_at": "2026-10-27",
+      "repo_id": null,
+      "repo_type": null,
+      "revision": null,
+      "downloadable_via_helper": false,
+      "note": "当前有采样/问题/官方评分适配器；使用官方标注与视频。",
+      "source_urls": [
+        "https://github.com/JoeLeelyf/OVO-Bench"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false
+    },
+    {
+      "id": "estp",
+      "title": "ESTP-Bench / EyeWO",
+      "role": "evaluation",
+      "checked_at": "2026-10-27",
+      "repo_id": null,
+      "repo_type": null,
+      "revision": null,
+      "downloadable_via_helper": false,
+      "note": "保留原生问答时机协议；需另取官方源视频与评分代码。",
+      "source_urls": [
+        "https://github.com/zhangyl4/EyeWO"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false
+    },
+    {
+      "id": "moss-realtime-corpus",
+      "title": "MOSS-VL-Realtime 0.56M",
+      "role": "not_verified_available",
+      "checked_at": "2026-10-27",
+      "repo_id": null,
+      "repo_type": null,
+      "downloadable_via_helper": false,
+      "note": "论文描述本体Realtime-SFT；未核实对应全量可下载。205来源表不是统一语料。",
+      "source_urls": [
+        "https://github.com/OpenMOSS/MOSS-VL",
+        "https://arxiv.org/abs/2608.15045"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false
+    },
+    {
+      "id": "minicpm-o45-corpus",
+      "title": "MiniCPM-o 4.5 training corpus",
+      "role": "not_verified_available",
+      "checked_at": "2026-10-27",
+      "repo_id": null,
+      "repo_type": null,
+      "downloadable_via_helper": false,
+      "note": "未找到完整同版本原生全双工训练集；demo成功断言不是golden回答。",
+      "source_urls": [
+        "https://github.com/OpenBMB/MiniCPM-o-Demo",
+        "https://huggingface.co/openbmb/MiniCPM-o-4_5"
+      ],
+      "media_included_in_git": false,
+      "labels_included_in_git": false
+    }
+  ]
+}

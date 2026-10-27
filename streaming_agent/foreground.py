@@ -1,0 +1,284 @@
+"""One OpenAI-compatible multimodal endpoint owns reasoning, replies and actions."""
+
+import asyncio
+import copy
+import json
+import math
+
+import httpx
+
+from .agent_protocol import (
+    COMPACT_PROMPT,
+    COMPACT_SCHEMA,
+    ContractError,
+    model_contract,
+    strict_loads,
+    validate,
+)
+from .clients import ChatClient
+from .window_memory import requested as memory_requested
+from .window_memory import review_schema
+from . import thinking
+
+
+class AgentOutput(dict):
+    """Parsed actions plus the exact full JSON, including any reasoning, for history."""
+
+    def __init__(self, value, raw_text):
+        super().__init__(value)
+        self.raw_text = raw_text
+
+
+def observation_message(context, frames=()):
+    contents = [
+        {
+            "type": "text",
+            "text": json.dumps(context, ensure_ascii=False, sort_keys=True),
+        }
+    ]
+    for frame in frames:
+        contents.extend(
+            [
+                {
+                    "type": "text",
+                    "text": f"Frame {frame['id']}, video time {frame['video_time']} s",
+                },
+                {
+                    "type": "image_url",
+                    "image_url": {"url": frame["image"]},
+                    "frame_id": frame["id"],
+                    "video_time": frame["video_time"],
+                },
+            ]
+        )
+    return {"role": "user", "content": contents}
+
+
+def compaction_message():
+    return observation_message(
+        {
+            "mode": "context_compaction",
+            "instruction": COMPACT_PROMPT,
+            "output_schema": COMPACT_SCHEMA,
+        }
+    )
+
+
+class ForegroundClient:
+    def __init__(self, config):
+        temperature = config.get("temperature", 1.0)
+        if (
+            isinstance(temperature, bool)
+            or not isinstance(temperature, (int, float))
+            or not math.isfinite(temperature)
+            or not 0 <= temperature <= 2
+        ):
+            raise ValueError("Foreground temperature must be a finite number in 0..2")
+        self.temperature = float(temperature)
+        self.chat = ChatClient(config)
+        self.model = config["model"]
+        self.max_tokens = config.get("max_tokens", 6144)
+        # Optional provider generation allowance, independent of checkpoint content.
+        # None omits it and leaves the provider's native output limit in effect.
+        self.compaction_max_tokens = config.get("compaction_max_tokens")
+        self.transport_attempts = config.get("transport_attempts", 1)
+        if type(self.transport_attempts) is not int or self.transport_attempts < 1:
+            raise ValueError("transport_attempts must be a positive integer")
+        self.output_format = config.get("output_format", "json_object")
+        self.task_instructions = config.get("task_instructions", "")
+        self.enable_thinking = config.get("enable_thinking")
+        # Harness-level JSON reasoning is distinct from a provider's native
+        # out-of-band reasoning mode. Its one switch is foreground.thinking.
+        self.thinking = config.get("thinking", False)
+        if type(self.thinking) is not bool:
+            raise ValueError("Foreground thinking must be a boolean")
+        self.chat_template_kwargs = config.get("chat_template_kwargs")
+        if self.chat_template_kwargs is not None and not isinstance(self.chat_template_kwargs, dict):
+            raise ValueError("Foreground chat_template_kwargs must be an object")
+        if self.output_format not in {"json_object", "json_schema"}:
+            raise ValueError(
+                "Foreground output_format must be json_object or json_schema"
+            )
+
+    async def _call(self, messages, *, compact=False):
+        settings = {}
+        if (
+            messages
+            and messages[0]["role"] == "system"
+            and messages[0]["content"].startswith("Session settings: ")
+        ):
+            settings = json.loads(
+                messages[0]["content"].removeprefix("Session settings: ")
+            )
+        prompt, normal_schema = model_contract(settings)
+        if self.thinking:
+            prompt += "\n" + thinking.PROMPT
+            normal_schema = thinking.output_schema(normal_schema)
+        window_review = not compact and settings.get('features',{}).get('window_memory',False) and memory_requested(messages)
+        schema = COMPACT_SCHEMA if compact else review_schema(normal_schema) if window_review else normal_schema
+        if compact and self.thinking:
+            schema = thinking.output_schema(schema)
+        # Stable system prefix and byte-identical historical messages on every normal turn.
+        # A compatible serving engine may reuse its prefix KV cache; the HTTP client does
+        # not pretend to hold a server-side KV handle.
+        system = (
+            prompt
+            + "\nNormal output_schema: "
+            + json.dumps(normal_schema, sort_keys=True)
+        )
+        if self.task_instructions:
+            system += "\nSession task settings: " + self.task_instructions
+        if messages and messages[0]["role"] == "system":
+            system += "\n" + messages[0]["content"]
+            messages = messages[1:]
+        wire_messages = [{"role": "system", "content": system}]
+        for original in messages:
+            message = copy.deepcopy(original)
+            if isinstance(message["content"], list):
+                for block in message["content"]:
+                    if block["type"] == "image_url":
+                        block["image_url"]["url"] = self.chat.images.prepare(
+                            {
+                                "id": block.pop("frame_id"),
+                                "video_time": block.pop("video_time"),
+                                "image": block["image_url"]["url"],
+                            }
+                        )
+            wire_messages.append(message)
+        body = {
+            "model": self.model,
+            "messages": wire_messages,
+            "temperature": self.temperature,
+            "stream": False,
+            "response_format": {"type": "json_object"},
+        }
+        if self.enable_thinking is not None:
+            # The reasoning belongs INSIDE this JSON. Send this native-provider
+            # option only to services explicitly configured to accept it.
+            body["enable_thinking"] = False if self.thinking else self.enable_thinking
+        if self.chat_template_kwargs is not None:
+            body["chat_template_kwargs"] = copy.deepcopy(self.chat_template_kwargs)
+            if self.thinking:
+                body["chat_template_kwargs"]["enable_thinking"] = False
+        max_tokens = self.compaction_max_tokens if compact else self.max_tokens
+        if max_tokens is not None:
+            body["max_tokens"] = max_tokens
+        if self.output_format == "json_schema":
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "streaming_agent",
+                    "strict": True,
+                    "schema": schema,
+                },
+            }
+        from .trace import wire
+
+        for attempt in range(self.transport_attempts):
+            try:
+                response = await self.chat.http.post("/chat/completions", body)
+                break
+            except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+                status = (
+                    exc.response.status_code
+                    if isinstance(exc, httpx.HTTPStatusError)
+                    else None
+                )
+                retryable = status is None or status in {429, 500, 502, 503, 504}
+                if status == 400:
+                    detail = exc.response.text.lower()
+                    inspection = (
+                        "datainspectionfailed" in detail
+                        or "data_inspection_failed" in detail
+                    )
+                    retryable = not inspection and (
+                        "download" in detail
+                        and "timed out" in detail
+                        or "failed to download multimodal content" in detail
+                    )
+                if not retryable or attempt + 1 == self.transport_attempts:
+                    raise
+                delay = min(2 ** (attempt + 1), 30)
+                wire(
+                    "foreground_transport_retry",
+                    attempt=attempt + 1,
+                    status_code=status,
+                    error_type=type(exc).__name__,
+                    delay_seconds=delay,
+                )
+                # Only repeat the immutable model request. No action was parsed
+                # or committed, and no tool or reply is submitted twice.
+                await asyncio.sleep(delay)
+        choice = response["choices"][0]
+        text = choice["message"].get("content")
+        if choice.get("finish_reason") == "length":
+            hint = (
+                "Return complete summary/continuation JSON, condensing repetition without losing the handoff."
+                if compact
+                else "Use at most 8 new tool calls. Do not enumerate old frames or repeat saved entries; preserve task declarations and return complete JSON."
+            )
+            raise ContractError(
+                "Foreground JSON was truncated",
+                text,
+                [
+                    {
+                        "path": "output",
+                        "code": "truncated",
+                        "message": "Provider output token limit reached.",
+                        "hint": hint,
+                    }
+                ],
+            )
+        if not isinstance(text, str):
+            raise ContractError("Foreground must return JSON text", text)
+        wire("foreground_usage", usage=response.get("usage", {}))
+        try:
+            parsed = strict_loads(text)
+            if self.thinking:
+                action_value = thinking.actions(parsed)
+                wire("foreground_thinking", thinking=parsed.get('thinking', ''),
+                     present='thinking' in parsed, first_field=next(iter(parsed), None) == 'thinking', format="json_field")
+            else:
+                action_value = parsed
+        except ValueError as exc:
+            if isinstance(exc, ContractError):
+                exc.raw_text = text
+                raise
+            raise ContractError(f"Invalid JSON: {exc}", text) from exc
+        try:
+            value = validate(
+                action_value,
+                compact=compact,
+                defer_tool_arguments=not compact,
+                require_memory=(memory_requested(messages) if settings.get('features',{}).get('window_memory') else settings.get("features", {}).get(
+                    "hierarchical_memory", False
+                )),
+                window_memory=settings.get('features',{}).get('window_memory',False),
+                activity_memory=settings.get('features',{}).get('activity_memory',False),
+            )
+        except ContractError as error:
+            error.raw_text = text
+            raise
+        return AgentOutput(value, text)
+
+    async def act(self, messages):
+        return await self._call(messages)
+
+    async def compact(self, messages):
+        if (
+            messages
+            and messages[-1].get("role") == "user"
+            and isinstance(messages[-1].get("content"), list)
+        ):
+            try:
+                last = json.loads(messages[-1]["content"][0]["text"])
+            except (ValueError, KeyError, IndexError, TypeError):
+                last = {}
+            if last.get("mode") == "context_compaction" and "protocol_error" in last:
+                # The original compaction request is already before the feedback.
+                # Keep the specific correction as the last user message.
+                return await self._call(messages, compact=True)
+        return await self._call([*messages, compaction_message()], compact=True)
+
+    async def close(self):
+        await self.chat.close()

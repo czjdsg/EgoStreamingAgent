@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "properties": {
+    "job_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 6000
+    }
+  },
+  "required": [
+    "job_id",
+    "offset",
+    "limit"
+  ],
+  "additionalProperties": false
+}

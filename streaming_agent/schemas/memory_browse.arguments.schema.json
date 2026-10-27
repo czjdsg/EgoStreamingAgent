@@ -1,0 +1,97 @@
+{
+  "type": "object",
+  "properties": {
+    "node_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+    },
+    "level": {
+      "enum": [
+        "activity",
+        "interaction",
+        "entity",
+        "place"
+      ]
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32
+    },
+    "time": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "absolute": {
+              "type": "object",
+              "properties": {
+                "start": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                },
+                "end": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                }
+              },
+              "required": [
+                "start",
+                "end"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "absolute"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "relative": {
+              "type": "object",
+              "properties": {
+                "start_ago": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                },
+                "end_ago": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                }
+              },
+              "required": [
+                "start_ago",
+                "end_ago"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "relative"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "Exact time lookup, never vector scoring. Absolute: ISO 8601 timestamps with timezone. Relative: ISO 8601 durations before the CURRENT observation time, oldest first; PT5M/PT5M means five minutes ago, PT5M/PT0S means the last five minutes. Equal endpoints query an instant."
+    }
+  },
+  "required": [],
+  "additionalProperties": false,
+  "not": {
+    "required": [
+      "node_id",
+      "level"
+    ]
+  }
+}
