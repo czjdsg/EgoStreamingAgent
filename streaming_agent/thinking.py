@@ -4,13 +4,9 @@ import copy
 from .agent_protocol import ContractError
 
 
-PROMPT = """When analysis is useful, write thinking as the FIRST JSON field, before speech/tasks/tools.
-Use a string to consider the current task, relevant evidence, temporal constraints, whether
-to read earlier records, and the validity of the actions you will output. Keep it focused.
-Omit thinking or use an empty string when no analysis is needed. The entire response is ONE
-JSON object: no <think> tags, prose outside JSON or Markdown. thinking is internal analysis,
-not user-facing speech, a task note, an observed event or an executable tool request.
-Only the other schema fields perform actions; their existing requirements still apply.
+PROMPT = """Optional thinking: put a brief internal analysis string FIRST inside the JSON object.
+Check the task, evidence and proposed actions; omit when unnecessary. No <think> tags or text
+outside JSON. thinking is neither spoken nor executed; all action requirements still apply.
 """
 
 

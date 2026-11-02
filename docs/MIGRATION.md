@@ -8,6 +8,16 @@
 4. 数据与模型下载到大盘；保留原始数据集目录、媒体manifest及时间基。用 `data/datasets.json` 和数据集文档重新获取。
 5. 先跑固定回复smoke和当前回归测试，再进行真实模型回放。
 
+从2026-10-27快照更新时，当前协议为30。窗口记忆已改为独立调用及活动ID增量修改，任务也可自主调整；旧版schema、提示词与checkpoint不能直接当作本版等价状态使用。
+
+后台委托已改为Pi。安装Node.js >=22.19，并在仓库根目录执行：
+
+```bash
+npm ci --prefix streaming_agent/pi_backend --ignore-scripts --no-audit --no-fund
+```
+
+将旧background配置替换为 [services模板](../configs/services.example.json)中的Pi配置，填写模型API的base_url和model。base_url通常以 `/v1` 结尾，由Pi请求 `/chat/completions`。默认在包内查找SDK，使用PATH中的node；也可配置外部 `pi_package_dir/node_binary`。`background:null`关闭委托。配置worker_timeout应大于Pi超时。细节见 [Pi说明](../streaming_agent/pi_backend/README.md)。
+
 ```bash
 python examples/scripted_smoke.py
 python -m unittest discover -s streaming_agent/tests -t .
@@ -50,3 +60,4 @@ EgoStreamingAgent/           # 小型Git仓库
 - 评分脚本不再默认使用旧机器proxy端口。
 - OVO完整官方数据集集成测试通过 `OVOBENCH_ROOT` 指定；未提供数据时明确跳过。
 - 旧模式冲突测试不作为当前版本的验收，详见TESTING与 `artifacts/test-selection.json`。
+- Pi桥接与锁定的npm依赖清单随源码及wheel发布，node_modules在目标机器安装；独立记忆schema按实际writer合同导出。

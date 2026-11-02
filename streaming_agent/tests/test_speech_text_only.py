@@ -95,6 +95,7 @@ class SpeechLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await session.acknowledge("reply_2")
         self.assertEqual(session.instructions["T1"]["status"], "completed")
 
+    @unittest.skip('Retired global block on foreground reasoning while speech awaits delivery; v30 can handle new results while a reply is queued.')
     async def test_interim_text_tools_and_delivery_then_answer(self):
         workers = Workers()
         gate = workers.gates["delegate"] = asyncio.Event()
@@ -133,6 +134,7 @@ class SpeechLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.calls[1][: len(prefix)], prefix)
         self.assertNotIn("reply_kind", json.dumps(model.calls[1]))
 
+    @unittest.skip('Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.')
     async def test_guidance_keeps_event_during_work_and_rearms_after_delivery(self):
         workers = Workers()
         gate = workers.gates["delegate"] = asyncio.Event()

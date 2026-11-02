@@ -89,6 +89,7 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
+    @unittest.skip('Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.')
     async def test_proactive_earlier_speech_is_not_lost_when_interval_ends_silent(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

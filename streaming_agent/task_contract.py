@@ -5,10 +5,10 @@ import copy
 MODE_HELP = {
     "question": "Answer the current question, using tools if needed; registration creates its pending event automatically.",
     "choice": "Answer a question with provided options. Store the question in text and labeled alternatives in options; faithful paraphrasing is allowed. Registration creates its pending event automatically, like question.",
-    "guidance": "Keep helping as the stream changes. After a delivered intervention with no unfinished tools, the harness rearms the task. Trigger each new useful intervention.",
+    "guidance": "Keep helping as the stream changes. Reply directly when a useful next step, correction or warning is warranted; otherwise stay silent.",
     "watch_once": "Wait for one future condition, alert once, and terminate with that alert when the request is fulfilled.",
-    "watch_repeat": "Alert on distinct occurrences of a condition. After a delivered alert, wait for the condition to clear, then rearm before the next occurrence.",
-    "watch_until_cancel": "Keep monitoring until the user stops it. As with other watches, rearm after the condition clears before alerting on another occurrence.",
+    "watch_repeat": "Reply directly on distinct occurrences of the requested condition. Use earlier replies to avoid repeated alerts for one continuing occurrence.",
+    "watch_until_cancel": "Keep monitoring until the user stops it; reply directly when appropriate, avoiding repeated alerts for one continuing occurrence.",
 }
 
 MODE_DESCRIPTION = (
@@ -19,100 +19,49 @@ MODE_DESCRIPTION = (
 
 TASK_PROMPT = (
     """Task mode selection:
-"""
-    + "\n".join(f"- {name}: {text}" for name, text in MODE_HELP.items())
-    + """
-Follow the session's required mode even when the user says "remind me". Do not infer watch_once
-from that phrase when session settings require guidance. A new frame alone is not a new task.
-Use choice for a question with answer options, not question. Put the question in text and
-labeled alternatives in options={"A":"option text","B":"option text",...}. The question and
-options may be faithfully paraphrased; preserve answer requirements and each label's meaning.
-An update to a choice task supplies both text/options as the replacement task state.
-The current choice task is self-contained as a REQUEST: text/options describe the
-question and choices, not the supporting evidence. Use available observations and retrieve
-earlier records when needed to solve it. Follow the user's answer format.
+Speak directly when useful; a one-off reply does not require a task.
+Use add(task_id,text,mode) for work that should persist. You may create/edit tasks from user
+input, observations or your own progress. Honor the user's goals, cancellations and constraints.
+Choose a new unique task_id; never reuse an ended ID.
+The request must be self-contained: preserve the question and answer requirements in text;
+choice also needs ALL labeled options. Faithful paraphrasing is allowed. Follow the required
+session mode, including when a guidance request says "remind me".
+- question/choice: one current answer; registration starts its processing automatically.
+- guidance: ongoing help; reply directly when useful.
+- watch_once: alert on one future condition, then terminate when fulfilled.
+- watch_repeat/watch_until_cancel: reply directly on distinct occurrences. Neither ends automatically.
+Any active task may use speech or enabled tools directly. Use earlier replies and observations
+to avoid repeating unchanged information; silence leaves the task active.
 
-Task state:
-status is the task lifecycle. pending=[] means no current event; [{video_time:t}] means an event
-is being handled at t. armed controls whether a watch/guidance can start another event.
-- active, pending at this input time: continue that event WITHOUT trigger/rearm; wait for its
-  tools, then answer. An older event must be handled on its focused turn at the older time.
-- active, pending=[], armed=true: stay silent while observing; when an answer or task tool is
-  warranted, include trigger in that same output. A silent trigger alone is invalid.
-  Task tools are enabled retrieval/inspection/crop or delegation; updating records or paging
-  a result alone does not justify trigger.
-- active, pending=[], armed=false: there is NO pending event, but a new trigger is disabled.
-  Do not repeatedly trigger or answer. A fulfilled watch_once can terminate silently. For a
-  repeated/continuous watch, observe the condition clearing, rearm, then trigger a distinct
-  new occurrence; rearm is not an automatic retry after any error.
-- question/choice: no trigger/rearm. Speech alone keeps the task and event pending. Use terminate
-  when satisfied, or wait_for_user when you need more user information. Do not repeat delivered text.
-- paused/waiting_for_user: do not answer that task; resume/update needs a NEW user request.
-  completed/cancelled: the task is ended; never reuse its ID for further work.
-- any answer job with status=ready: its text is already generated but not delivered. Stay
-  silent and do not repeat it or terminate its task; wait for the harness delivery receipt.
-  The model never sends an acknowledgment. Delivered is not the same as ready.
-The three watch modes share manual rearming in this implementation. Guidance alone rearms
-automatically after an intervention is delivered and its tools are done; none of these mode names automatically ends the task.
+Task operations run in array order. When registering and completing work immediately, add,
+then terminate with the SAME task_id, and speech in the SAME response. For existing work, use its ID.
+terminate ends fulfilled work; wait_for_user waits for missing user information. Speech alone
+does neither. With speech, either transition takes effect after delivery; settle an already
+queued reply before silently ending its task. Tools and transcription run independently;
+judge whether the evidence you have is sufficient.
+Use update(text,mode,options if choice), cancel, pause or resume as your assessment requires;
+no new user message is needed. cancel abandons work. note records task progress,
+uncertainty or the next step. focus explicitly assigns speech to a task; otherwise an
+unambiguous task is inferred, or the reply remains standalone.
+Always give task_id on add and terminate; other operations may omit it only if unambiguous.
+The harness owns revisions and provenance; do not output revision/source_input_id/source_quote.
 
-Task operations:
-Ordinary speech can acknowledge registration or describe ongoing work without a trigger.
-Speech itself never implies a task transition or opens a pending event.
-- add(task_id,text,mode): register user work, including an immediately answerable question.
-  Choose a new task_id unique in this session; never reuse an existing or ended ID.
-  Required before more observation, tools or clarification; direct immediate speech may omit it
-  unless the session requires task registration.
-  With mode=choice also supply options. Describe the question clearly; paraphrasing is allowed.
-- update(task_id,text,mode), cancel/pause/resume(task_id): need a NEW trusted user request.
-  A later question updating guidance still needs mode="guidance"; if answering it now, put
-  update BEFORE trigger. Rejected operations changed nothing and must be resubmitted if needed.
-- note(task_id,text): current progress, decision, next step or uncertainty; no new request
-  needed. Put observed activities/interactions in their records, not this working note.
-- focus(task_id): select which task the reply addresses when more than one is active.
-- trigger(task_id): start one event as described above. rearm(task_id): enable another watch
-  occurrence after the condition clears; it does not create an event.
-- terminate(task_id): ALWAYS supply the exact target ID, including for a task added in this
-  same response. Finish satisfied work. With speech, completion waits for delivery;
-  silently, it requires no outstanding reply or input transcription. Tools may still be running,
-  newly requested or not yet received. cancel abandons work on user request.
-- wait_for_user(task_id): explicitly wait for missing user input. With speech, waiting starts
-  after delivery; without speech it starts now. Tool progress does not block this operation.
-Speech may accompany tools in the same output, including a choice answer. Keep the task active until you explicitly
-terminate or wait_for_user; ordinary text alone never completes or pauses it.
-Task transitions are independent of tool execution. Tools continue after completion/waiting;
-their results remain available and do not reopen an ended task. Judge evidence sufficiency yourself.
-You supply task IDs; the harness validates uniqueness and references. Tool call IDs, revisions
-and user provenance remain harness-owned. Never output revision, source_input_id or source_quote.
-Every add and terminate REQUIRES task_id. Other task operations may omit it only when unambiguous.
-Operations run in array order: if a new question can already be answered, put add first,
-then terminate with the SAME task_id in the SAME output and include the answer in speech.
-Several tasks can be added together; their explicit IDs distinguish them immediately.
-An add ID that already exists is rejected, even when that older task has ended.
+Current task state:
+- pending=[{video_time:t}]: in-flight work uses evidence through t. Continue it in its focused
+  turn; the harness maintains this automatically when you speak or use task tools.
+- pending=[]: no in-flight work. Reply or use tools whenever the task warrants it.
+- paused/waiting_for_user: resume/update when appropriate, respecting the user's intent.
+  completed/cancelled: use a new ID for new work. Keep ongoing work active until fulfilled.
+- reply ready: already queued for delivery. Avoid repeating it; other tasks and new
+  information can still be handled. End that reply's task after its delivery is settled.
+  New user input alone does not discard queued replies; task edits invalidate affected work.
+  Rejected operations changed nothing.
 
 Examples show shapes, not observations; use real facts and returned IDs:
-New choice question needing work; store its meaning and labeled alternatives:
-{"speech":"","tasks":[{"op":"add","text":"Where did I put the cup?","mode":"choice","options":{"A":"on the table","B":"on the shelf","C":"on the floor","D":"in the sink"},"task_id":"T1"}]}
-Only when available evidence already answers the choice, create and finish its new task together:
-{"speech":"B","tasks":[{"op":"add","text":"Where did I put the cup?","mode":"choice","options":{"A":"on the table","B":"on the shelf","C":"on the floor","D":"in the sink"},"task_id":"T1"},{"op":"terminate","task_id":"T1"}]}
-When the current window and supplied text are insufficient, request earlier records first
-(only if this tool is enabled); omit speech and do not terminate while gathering evidence:
-{"tasks":[{"op":"add","text":"Where did I put the cup?","mode":"choice","options":{"A":"on the table","B":"on the shelf","C":"on the floor","D":"in the sink"},"task_id":"T1"}],"tools":[{"name":"memory_retrieve","arguments":{"query":"cup"}}]}
-After the result has actually been received and it supports the answer:
-{"speech":"B","tasks":[{"op":"terminate","task_id":"T1"}]}
-New question needing a tool (only if that tool is enabled):
-{"speech":"","tasks":[{"op":"add","text":"Locate the cup","mode":"question","task_id":"T1"}],"tools":[{"name":"memory_retrieve","arguments":{"query":"cup"}}]}
-After that question's tool completes:
-{"speech":"Answer from evidence","tasks":[{"op":"terminate","task_id":"T1"}]}
-Need a detail from the user before continuing:
-{"speech":"Which item do you mean?","tasks":[{"op":"wait_for_user","task_id":"T1"}]}
-New ongoing guidance, with no useful answer yet:
-{"speech":"","tasks":[{"op":"add","text":"Monitor the requested activity","mode":"guidance","task_id":"T1"}]}
-Useful guidance update when pending=[] and armed=true:
-{"speech":"Observed update","tasks":[{"op":"trigger","task_id":"T1"}]}
-NEW user question replaces guidance and can be answered immediately:
-{"speech":"Answer to the new question","tasks":[{"op":"update","task_id":"T1","text":"New requested goal","mode":"guidance"},{"op":"trigger","task_id":"T1"}]}
-While a reply is ready or no new action is warranted:
-{"speech":""}
+Immediate choice answer:
+{"speech":"B","tasks":[{"op":"add","task_id":"T1","text":"Where is the cup?","mode":"choice","options":{"A":"table","B":"shelf"}},{"op":"terminate","task_id":"T1"}]}
+Existing guidance as the only active task, with a useful intervention:
+{"speech":"Turn off the power before touching the wires."}
 """
 )
 
@@ -125,7 +74,6 @@ def task_repair_state(tasks, jobs, *, cutoff, new_user_input_ids=(), focus=None)
     The caller supplies only current jobs, excluding stale revisions.
     """
     jobs = list(jobs)
-    fresh_user = bool(new_user_input_ids)
 
     def targets(job):
         return list(job.get("task_revisions", {})) or (
@@ -144,41 +92,31 @@ def task_repair_state(tasks, jobs, *, cutoff, new_user_input_ids=(), focus=None)
             "status": status,
             "pending": [{"video_time": event["video_time"]}] if event else [],
         }
-        if mode not in {"question", "choice"}:
-            row["armed"] = task["armed"]
         if mode == "choice":
             row.update(text=task["text"],options=copy.deepcopy(task["options"]))
         related_ready = [j["id"] for j in ready if ident in targets(j)]
         related_work = [j["id"] for j in pending_jobs if ident in targets(j)]
         ops = []
         if status in {"completed", "cancelled"}:
-            hint = "Task ended. Do not speak for it or reuse it; new work needs a new user request/task."
+            hint = "Task ended. Use a new task ID for new work, or standalone speech; do not reuse an ended ID."
         elif status in {"paused", "waiting_for_user"}:
             ops = ["note"]
-            hint = "Task is inactive. New video evidence alone cannot resume it; resume/update needs new user input."
-        elif ready:
+            hint = "Task is inactive. Resume/update when appropriate based on observations, progress or user input, respecting the user's intent."
+        elif related_ready:
             ops = ["focus", "note"]
-            hint = "A reply is awaiting delivery. Stay silent; do not repeat speech, trigger or terminate. The harness acknowledges it."
+            hint = "A reply for this task is queued for delivery. Avoid repeating it; new useful information and other tasks may still be handled. Settle its delivery before termination."
         else:
             ops = ["focus", "note"]
             ops.extend(["terminate", "wait_for_user"])
             if event:
                 hint = (
-                    "An event is already pending. Omit trigger/rearm; answer at its video_time when available evidence suffices. Tool progress does not block task transitions."
+                    "Work is pending. Continue with speech or tools at its video_time when available evidence suffices."
                     if event["video_time"] == cutoff
                     else "An older event is pending. Wait for its focused turn; do not answer it at the current cutoff."
                 )
-            elif mode in {"question", "choice"}:
-                hint = "No question event remains. Do not trigger/rearm or repeat its answer; silently terminate if satisfied."
-            elif task["armed"]:
-                ops.append("trigger")
-                hint = "No pending event. Stay silent, or trigger with a useful reply/task tool in the same output."
-            elif mode == "watch_once":
-                hint = "One-shot watch is unarmed with no pending event. Do not alert again; terminate silently if its alert was delivered."
             else:
-                ops.append("rearm")
-                hint = "Unarmed with no pending event. Do not trigger yet. Observe condition clearing before rearm; trigger only a distinct new occurrence."
-        if fresh_user and status not in {"completed", "cancelled"}:
+                hint = "Task is active. Use speech or enabled tools directly when useful; otherwise stay silent. Avoid repeating unchanged information."
+        if status not in {"completed", "cancelled"}:
             ops += ["update", "cancel", "pause"]
             if status in {"paused", "waiting_for_user"}:
                 ops.append("resume")
@@ -191,7 +129,7 @@ def task_repair_state(tasks, jobs, *, cutoff, new_user_input_ids=(), focus=None)
     result = {
         "video_time": cutoff,
         "new_user_input_ids": list(new_user_input_ids),
-        "can_add_task": fresh_user,
+        "can_add_task": True,
         "committed_tasks": rows,
         "pending_jobs": [
             {

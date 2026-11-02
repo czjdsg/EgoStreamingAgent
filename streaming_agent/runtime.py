@@ -3,7 +3,7 @@
 Input ingestion never waits for inference. User steering invalidates an in-flight
 turn; video arrivals coalesce without cancelling useful work. Task/reply state is
 validated before committing. Invalid arguments of a known tool become failed
-receipts without execution; accompanying speech is deferred.
+receipts without execution; other valid actions remain independent.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from .observations import (
     observation_delta,
     remember_actions,
     result_metadata,
+    model_result,
 )
 from .profile_memory import DisabledProfileMemory, ProfileMemory
 from .trace import Trace, WIRE_CONTEXT
@@ -35,16 +36,15 @@ from .types import MODES
 from .memory_schema import MEMORY_TOOLS, MEMORY_READ_TOOLS, memory_ids
 from .memory_images import visible_crop
 from .memory_schedule import MemorySchedule
-from .window_memory import requested as memory_requested
 from .real_time import CaptureClock, iso
 from .task_contract import task_repair_state
 
 READ_TOOLS = {*MEMORY_READ_TOOLS, "image_crop", "read_result"}
-# Paging returns an observation, but does not by itself justify triggering a
-# new watch/guidance event. Tool progress never gates task completion.
+# Task tools retain the evidence cutoff of their in-flight work. Tool progress
+# never gates task completion, and active standing tasks can reply directly.
 TASK_TOOLS = {"delegate", *(READ_TOOLS - {'read_result'})}
 RESULT_TOOLS = TASK_TOOLS | {'read_result'}
-RUNTIME_REVISION = 'independent-task-tools-20261027'
+RUNTIME_REVISION = 'autonomous-tasks-20261103'
 
 
 class HarnessError(RuntimeError):
@@ -103,6 +103,8 @@ class Session:
         # Execution identity belongs to the session, never to the model/history.
         self.tool_count = 0
         self.model_calls = {"foreground": 0, "compaction": 0}
+        if self.window_memory:
+            self.model_calls['memory'] = 0
         self.internal_turns = 0
         self.question_continuations = set()
         self.last_decision = None
@@ -125,7 +127,7 @@ class Session:
         enabled_tools = ["delegate", "read_result", "image_crop"]
         if self.config.visual_memory_enabled:
             enabled_tools += (
-                ["memory_retrieve", "memory_inspect", "memory_expand", "memory_browse"]
+                ["memory_retrieve", "memory_inspect", "memory_browse"]
                 if self.hierarchy
                 else ["memory_retrieve", "memory_inspect"]
             )
@@ -305,6 +307,25 @@ class Session:
             "history": self.prompt.fork(cutoff),
         }
 
+    def _context_capacity(self):
+        # Retrieved originals/crops do not consume the camera-window cadence.
+        return self.config.context_frame_budget + (
+            self.config.extra_image_budget if self.window_memory else 0)
+
+    def _tool_image_budget(self):
+        return min(self.config.extra_image_budget, self._context_capacity())
+
+    def _extra_image_ids(self, history):
+        # Frozen task branches may retain a camera window after the live
+        # schedule has advanced. Classify against this branch's own boundary.
+        retired = history.checkpoint['cutoff'] if history.checkpoint else float('-inf')
+        return {fid for fid in history.frame_ids()
+                if fid not in self.memory_schedule.pending
+                and (fid not in self.frame_hashes or self.frame_hashes[fid][0] <= retired)}
+
+    def _context_over_budget(self, history, incoming=0):
+        return len(history.frame_ids()) + incoming > self._context_capacity()
+
     async def save_checkpoint(self, path, *, progress=None):
         """Persist an idle session and matching memory database snapshots."""
         from .checkpoints import save
@@ -316,7 +337,11 @@ class Session:
         from .checkpoints import restore
         if self.turn_count or self.frame_hashes or self.runner:
             raise ValueError('Restore requires a fresh session')
-        return restore(self, path)
+        progress = restore(self, path)
+        if self.window_memory:
+            self.memory_flush_requested = False
+            self.model_calls.setdefault('memory', 0)
+        return progress
 
     def _buffer_frames(self, frames):
         pending = {f.id: f for f in [*frames, *self.pending_frames]}
@@ -337,7 +362,7 @@ class Session:
             for t in self.instructions.values()
             if t["status"] not in {"cancelled", "completed"}
         ]
-        sources = {t["source_input_id"] for t in tasks}
+        sources = {t["source_input_id"] for t in tasks if t.get("source_input_id")}
         recent = set(list(self.inputs)[-8:])
         current_jobs = [j for j in self.jobs.values() if self._current(j)]
         live = {
@@ -553,19 +578,12 @@ class Session:
                     video_time=timestamp,
                 )
                 self._interrupt("user_steering")
-                for job in self.jobs.values():
-                    if job["kind"] == "answer" and job["status"] == "ready":
-                        job["status"] = "superseded"
-                        self.trace.emit(
-                            "answer_superseded",
-                            receipt_id=job["id"],
-                            reason="new_user_input",
-                        )
             if request_id:
                 self.requests[request_id] = fingerprint
             self.memory_flush_requested |= bool(
                 flush_memory
                 and self.hierarchy
+                and not self.window_memory
                 and (batch or self.pending_frames or self.memory_schedule.pending)
             )
             self._queue(
@@ -616,6 +634,18 @@ class Session:
         frames = {
             f["id"]: f for f in snap["frames"] if f["id"] not in history.frame_ids()
         }
+        if self.window_memory and history is self.prompt and not pending:
+            camera = sorted((f for f in frames.values() if f['id'] in self.frame_hashes
+                and f['id'] not in self.memory_schedule.seen and not f.get('source_frame_id')),
+                key=lambda f: f['video_time'])
+            room = self.config.context_frame_budget - len(self.memory_schedule.pending)
+            if len(camera) > room:
+                if room <= 0:
+                    raise ValueError('A full camera window must be reviewed before admitting more frames')
+                cutoff = camera[room - 1]['video_time']
+                snap['video_time'] = cutoff
+                frames = {fid: f for fid, f in frames.items() if f['video_time'] <= cutoff}
+                self._queue(reason, focus)
         retrieved = {}
         result_ids = []
         for job in self.jobs.values():
@@ -632,7 +662,12 @@ class Session:
         # Aggregate simultaneous tool results without letting their combined
         # images overflow a turn. References survive so the model can inspect
         # any deferred evidence explicitly in a later ReAct iteration.
-        remaining = max(0, self.config.context_frame_budget - len(frames))
+        if self.window_memory:
+            historical_reads = self._extra_image_ids(history)
+            remaining = max(0, min(self.config.extra_image_budget - len(historical_reads),
+                self._context_capacity() - len(history.frame_ids()) - len(frames)))
+        else:
+            remaining = max(0, self.config.context_frame_budget - len(frames))
         new_evidence = {
             fid: f
             for fid, f in retrieved.items()
@@ -702,10 +737,125 @@ class Session:
             result,
             compact=method == "compact",
             defer_tool_arguments=method != "compact",
-            require_memory=(memory_requested(messages) if self.window_memory and method != 'compact' else self.hierarchy),
+            require_memory=(False if self.window_memory and method != 'compact' else self.hierarchy),
             window_memory=self.window_memory,
             activity_memory=self.activity_memory,
         )
+
+    async def _review_memory_window(self):
+        """Write one complete window independently of foreground actions/retries."""
+        from .window_memory import review_request, validate_review
+        async with self.lock:
+            if self.closed or len(self.memory_schedule.pending) < self.config.context_frame_budget:
+                return
+            frames = sorted(self.memory_schedule.pending.values(),
+                key=lambda f: (f['video_time'], f['id']))[:self.config.context_frame_budget]
+            history = self.prompt
+            if not history.turns:
+                raise ValueError('A complete camera window must retain its observed context')
+            cutoff = max(turn['cutoff'] for turn in history.turns)
+            request = {'from_frame': frames[0]['id'], 'through_frame': frames[-1]['id']}
+            state = self.workers.memory_write_state(self.id, cutoff)
+            observation = observation_message({'time': cutoff, 'memory_update': request,
+                'memory_state': state, 'memory_request': review_request()})
+            messages = [*copy.deepcopy(history.messages()), observation]
+            snapshot = {'frames': list(history.frames().values()), 'memory_review_frames': frames,
+                'new_camera_frames': [], 'video_time': cutoff, 'window_memory': True,
+                'memory_context_retired': True, 'memory_update': request,
+                'memory_refs': [], 'known_tool_results': [],
+                'memory_image_budget': self._tool_image_budget()}
+            turn_id = f"m{self.model_calls['memory'] + 1}"
+            operation_id = hashlib.sha256(
+                f"{self.id}:window:{frames[0]['id']}:{frames[-1]['id']}:{cutoff}".encode()).hexdigest()[:32]
+        pending = messages
+        failure = None
+        committed = None
+        for attempt in range(self.config.max_attempts):
+            output = None
+            try:
+                self.model_calls['memory'] += 1
+                wire_messages = [copy.deepcopy(self.system_settings), *pending]
+                self.trace.emit('memory_request', turn_id=turn_id, attempt=attempt + 1,
+                    messages=wire_messages, video_time=cutoff,
+                    reviewed_frame_ids=[f['id'] for f in frames])
+                started = time.monotonic()
+                token = WIRE_CONTEXT.set((self.trace, {'turn_id': turn_id, 'module': 'memory'}))
+                try:
+                    # User steering can interrupt foreground work without discarding
+                    # this frozen, task-independent record-writing request.
+                    output = await asyncio.wait_for(self.foreground.memorize(wire_messages),
+                        self.config.model_timeout)
+                finally:
+                    WIRE_CONTEXT.reset(token)
+                output = validate_review(output)
+                self.trace.emit('memory_raw', turn_id=turn_id, response=output,
+                    elapsed_ms=(time.monotonic() - started) * 1000)
+                async with self.lock:
+                    committed = self.workers.commit_memory_window(self.id, output['memory'],
+                        snapshot, operation_id, self.capture_clock.frames)
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                failure = exc
+                self.trace.emit('memory_protocol_error', turn_id=turn_id, attempt=attempt + 1,
+                    error=f'{type(exc).__name__}: {exc}', errors=getattr(exc, 'issues', []),
+                    foreground_actions_unchanged=True)
+                pending = [*messages, observation_message({'protocol_error': str(exc),
+                    'protocol_errors': getattr(exc, 'issues', []),
+                    'rejected_output': output if output is not None else getattr(exc, 'rejected_output', None),
+                    'instruction': 'Return the complete corrected memory JSON only. Keep the existing activity/interaction/entity schema. Do not answer users, operate tasks, call tools or repeat foreground actions.'})]
+        async with self.lock:
+            plan = {'due': True, 'new': [], 'frames': frames, 'request': request}
+            if committed is None:
+                self.workers.archive_memory_frames(self.id, frames, cutoff, self.capture_clock.frames)
+                self.memory_schedule.skip(plan)
+                self.trace.emit('memory_window_failed', turn_id=turn_id, video_time=cutoff,
+                    raw_frames_archived=True, semantic_coverage=False, actions_committed=True,
+                    retired_frame_ids=[f['id'] for f in frames],
+                    reason='independent_memory_update_failed', error=str(failure))
+            else:
+                self.memory_schedule.accept(plan)
+                self.trace.emit('memory_turn_committed', turn_id=turn_id, video_time=cutoff,
+                    new_camera_frame_ids=[], reviewed_camera_frame_ids=[f['id'] for f in frames],
+                    memory_update=request, coverage_complete=True, records=committed,
+                    independent_call=True)
+                self._queue_memory_index(snapshot, operation_id, turn_id)
+            before_frames = len(history.frame_ids())
+            checkpoint = history.commit_rotation()
+            self.memory_flush_requested = False
+            self.trace.emit('context_rotated', turn_id=turn_id, model_calls=0,
+                trigger='independent_memory_update', scope='full_context',
+                frame_budget=self.config.context_frame_budget, before_frames=before_frames,
+                reviewed_camera_frames=len(frames), after_frames=0,
+                previous_cutoff=checkpoint['cutoff'], memory_published_through=checkpoint['cutoff'],
+                semantic_coverage=committed is not None)
+            for task in self.instructions.values():
+                event = task.get('pending')
+                if event and event['video_time'] == cutoff:
+                    event['snapshot']['history'] = history.fork(cutoff)
+                    event['snapshot']['frames'] = []
+            # Future queued requests must not reintroduce the retired window.
+            for uid, source in self.inputs.items():
+                if uid not in self.handled_inputs and source['video_time'] >= cutoff:
+                    source['snapshot'] = self._capture(source['video_time'])
+            self._checkpoint()
+
+    def _queue_memory_index(self, snapshot, operation_id, turn_id):
+        """Use the existing asynchronous text-embedding/indexing path."""
+        self.tool_count += 1
+        jid = f'tool_{self.tool_count}'
+        while jid in self.jobs:
+            self.tool_count += 1
+            jid = f'tool_{self.tool_count}'
+        job = {'id': jid, 'kind': 'memory_index', 'status': 'queued', 'task_id': None,
+            'revision': None, 'identity': operation_id, 'arguments': {'window_id': operation_id},
+            'depends_on': [], 'video_time': snapshot['video_time'],
+            'snapshot': copy.deepcopy(snapshot), 'task': None, 'event_id': None,
+            'memory_operation_id': operation_id, 'storage_committed': True, 'memory_window': True}
+        self.jobs[jid] = job
+        self.trace.emit('job_queued', turn_id=turn_id, **self._job_view(job))
+        job['future'] = asyncio.create_task(self._run_tool(job), name=f'{self.id}:{jid}')
 
     async def _compact_context(self, messages, turn_id):
         """Repair invalid JSON with the model; never size-limit or truncate a handoff."""
@@ -747,18 +897,10 @@ class Session:
     async def _drive(self):
         try:
             while self.reasons and not self.closed:
+                if self.window_memory and len(self.memory_schedule.pending) >= self.config.context_frame_budget:
+                    await self._review_memory_window()
                 pre_rotation_flush = False
                 async with self.lock:
-                    if any(
-                        j["kind"] == "answer"
-                        and j["status"] == "ready"
-                        and self._current(j)
-                        for j in self.jobs.values()
-                    ):
-                        # Give delivery priority. Keep buffered frames/reasons;
-                        # acknowledge() resumes them after this reply is settled.
-                        self._resolve(self.work_seq)
-                        break
                     priority = {
                         "user": 0,
                         "tool_result": 1,
@@ -797,6 +939,7 @@ class Session:
                     data, snapshot, history = self._build(reason, focus)
                     if (
                         self.hierarchy
+                        and not self.window_memory
                         and self.memory_schedule.pending
                         and history.over_budget(len(snapshot["frames"]))
                     ):
@@ -827,14 +970,14 @@ class Session:
                     # Fix the new input before compaction: removed historical images
                     # must not be reintroduced merely because they left the prefix.
                     fresh = snapshot["frames"]
-                    if len(fresh) > self.config.context_frame_budget:
+                    if len(fresh) > self._context_capacity():
                         raise ValueError(
                             "Incoming images alone exceed context_frame_budget; "
                             "original history retained without compaction."
                         )
                     candidate = copy.deepcopy(history)
                     compaction = None
-                    if candidate.over_budget(len(fresh)):
+                    if self._context_over_budget(candidate, len(fresh)):
                         before = estimate_tokens(candidate.messages())
                         before_frames = len(candidate.frame_ids())
                         before_turns = len(candidate.turns)
@@ -895,7 +1038,7 @@ class Session:
                         visible.update({f["id"]: f for f in fresh})
                         for fid, frame in visible.items():
                             frame.update(self.derived_frame_metadata.get(fid, {}))
-                        if candidate.over_budget(len(fresh)):
+                        if self._context_over_budget(candidate, len(fresh)):
                             raise ValueError(
                                 "Context compaction did not fit the frame budget; original history retained. "
                                 "Increase context_frame_budget or reduce incoming images."
@@ -930,9 +1073,7 @@ class Session:
                             history=history,
                             context_checkpoint=copy.deepcopy(history.checkpoint),
                             window_memory=self.window_memory,
-                            memory_image_budget=min(
-                                self.config.context_frame_budget, 32
-                            ),
+                            memory_image_budget=self._tool_image_budget(),
                             known_tool_results=[
                                 {
                                     **result_metadata(j["result"]),
@@ -959,12 +1100,11 @@ class Session:
                             # only a committed full-context rotation publishes them.
                             if not self.window_memory:
                                 snapshot["memory_read_cutoff"] = (history.checkpoint or {}).get("cutoff")
-                            window_full = self.window_memory and len(visible) >= self.config.context_frame_budget
                             plan = self.memory_schedule.plan(
                                 snapshot["new_camera_frames"],
                                 snapshot["frames"],
                                 snapshot["video_time"],
-                                force=pre_rotation_flush or self.memory_flush_requested or window_full,
+                                force=False if self.window_memory else pre_rotation_flush or self.memory_flush_requested,
                             )
                             if self.window_memory and history is not self.prompt:
                                 # An older user task may reason over its frozen causal
@@ -1052,9 +1192,6 @@ class Session:
                                 ),
                                 "instruction": "Finish the pending request using available evidence. Avoid repeated searches/crops; do not start tools that need a further turn when no turns remain. Do not invent evidence; honor the requested response format.",
                             }
-                    if self.window_memory and isinstance(delta.get('memory_update'), dict):
-                        from .window_memory import review_request
-                        delta['memory_request'] = review_request()
                     observation = observation_message(delta, fresh)
                     messages = [*history.messages(), observation]
                     for attempt in range(self.config.max_attempts):
@@ -1199,6 +1336,8 @@ class Session:
                                     )
                                 ),
                             ]
+                    if self.window_memory and history is self.prompt:
+                        await self._review_memory_window()
                 except asyncio.CancelledError:
                     if self.closed:
                         break
@@ -1319,7 +1458,7 @@ class Session:
             {
                 "turn_id": turn_id,
                 "status": "skipped",
-                "instruction": "The previous model output remained invalid after retries. No actions from that output were executed. Its input images remain visible; its semantic memory update was skipped. Continue from the next observation using the existing task and memory state.",
+                "instruction": "The previous model output remained invalid after retries. No actions from that output were executed. Its input images remain visible. Continue from the next observation using the existing task and current state.",
             },
             snapshot["video_time"],
             [f["id"] for f in fresh],
@@ -1360,16 +1499,23 @@ class Session:
         proposed = copy.deepcopy(self.instructions)
         cutoff = snapshot["video_time"]
         allowed = {u["id"] for u in data["user_inputs"] if not u["processed"]}
-        changed, controls = set(), set()
+        changed = set()
+        def task_source(op):
+            if op.get("control_origin") == "assistant":
+                return {"id": op.get("source_input_id"), "video_time": cutoff, "snapshot": snapshot}
+            return self._source(op, allowed)
+
         for op in output["tasks"]:
             tid, name = op["task_id"], op["op"]
             if name == "add":
                 if tid in proposed:
                     raise ValueError("Task ID already exists; update or resume it")
-                source = self._source(op, allowed)
+                source = task_source(op)
                 kind, policy = MODES[op["mode"]]
                 task = {
                     "id": tid,
+                    "origin": op["control_origin"],
+                    "last_control_origin": op["control_origin"],
                     "text": op["text"],
                     "source_text": op["source_text"],
                     "source_input_id": source["id"],
@@ -1381,7 +1527,6 @@ class Session:
                     "mode": op["mode"],
                     "revision": 1,
                     "status": "active",
-                    "armed": True,
                     "created_at": source["video_time"],
                     "pending": None,
                     "last_delivered": None,
@@ -1413,50 +1558,9 @@ class Session:
                     }
                 )
                 continue
-            if name in {"trigger", "rearm"}:
-                if (
-                    name == "trigger"
-                    and task["kind"] == "question"
-                    and task["status"] == "active"
-                    and task["pending"]
-                    and task["pending"]["video_time"] == cutoff
-                ):
-                    # Question registration already created exactly this event.
-                    # A redundant trigger must not allocate another event or
-                    # force the model to repeat an otherwise valid transaction.
-                    continue
-                if task["kind"] == "question":
-                    raise ValueError(
-                        f"Question task {tid} creates its event automatically; do not trigger/rearm. "
-                        "Continue an existing pending question, or silently finish an answered one. "
-                        "Register/update another question only for new user input."
-                    )
-                if task["status"] != "active":
-                    raise ValueError(
-                        "Only active watch/guidance tasks can trigger or rearm"
-                    )
-                if name == "trigger":
-                    if task["pending"]:
-                        raise ValueError(
-                            f"Task {tid} already has a pending event at video time "
-                            f"{task['pending']['video_time']}; omit trigger/rearm and continue that event."
-                        )
-                    if not task["armed"]:
-                        raise ValueError(
-                            f"Task {tid} is unarmed (armed=false, pending=[]), not already pending. "
-                            "Do not trigger yet. For repeated watching, observe the condition clearing "
-                            "before rearm; for a fulfilled one-shot task, terminate silently."
-                        )
-                    task["pending"] = self._pending(task, snapshot)
-                    task["armed"] = False
-                else:
-                    task["armed"] = True
-                continue
-            source = self._source(op, allowed)
-            if tid in controls:
-                raise ValueError("Only one user control operation per task per turn")
-            controls.add(tid)
+            source = task_source(op)
             task["revision"] += 1
+            task["last_control_origin"] = op["control_origin"]
             task["pending"] = None
             task["source_text"], task["source_input_id"] = (
                 op["source_text"],
@@ -1470,7 +1574,6 @@ class Session:
                     kind=MODES[op["mode"]][0],
                     policy=MODES[op["mode"]][1],
                     status="active",
-                    armed=True,
                     goal_source_text=op["source_text"],
                     goal_source_input_ids=list(op["source_input_ids"]),
                 )
@@ -1483,12 +1586,12 @@ class Session:
             elif name == "pause":
                 task["status"] = "paused"
             else:
-                if self.instructions[tid]["status"] not in {
+                if task["status"] not in {
                     "paused",
                     "waiting_for_user",
                 }:
                     raise ValueError("Resume requires a paused or waiting task")
-                task.update(status="active", armed=True)
+                task.update(status="active")
             if task["status"] == "active" and task["kind"] == "question":
                 task["pending"] = self._pending(task, source["snapshot"])
             changed.add(tid)
@@ -1504,6 +1607,20 @@ class Session:
         if len({p["key"] for p in output["preferences"]}) != len(output["preferences"]):
             raise ValueError("Only one preference operation per key per transaction")
         self.profiles.validate_changes(output["preferences"])
+        # The model chooses whether an active standing task needs a reply or
+        # evidence. Create its causal work snapshot automatically; completed
+        # interventions never leave a separate permission flag behind.
+        event_targets = set(output["_speech_tasks"]) if output["speech"].strip() else set()
+        event_targets.update(
+            call["task_id"] for call in output["tools"]
+            if call["task_id"] and call["name"] in TASK_TOOLS
+        )
+        for tid in event_targets:
+            task = proposed.get(tid)
+            if task and task["status"] == "active" and task["kind"] != "question" and (
+                not task["pending"] or task["pending"]["video_time"] < cutoff
+            ):
+                task["pending"] = self._pending(task, snapshot)
         tools, argument_errors = [], {}
         for index, call in enumerate(output["tools"]):
             if call.get('_memory_window'):
@@ -1519,16 +1636,12 @@ class Session:
             ):
                 raise ValueError(f"Tool {call['name']} is disabled for this run")
             task = proposed.get(call["task_id"])
-            if call["name"] in READ_TOOLS and task and not task["pending"]:
-                # Inspect an observation before deciding whether to intervene.
-                # Only pending task reads need a frozen task branch.
-                call["task_id"], task = None, None
             if call["task_id"] and (not task or task["status"] != "active"):
                 raise ValueError("Tool targets an inactive/unknown task")
             if call["name"] in TASK_TOOLS and task is not None:
                 if not task["pending"]:
                     raise ValueError(
-                        f"Task {task['id']} has no pending event. Before a task tool, trigger an active armed watch/guidance."
+                        f"Task {task['id']} has no current work to continue. Use an active task at its evidence cutoff."
                     )
                 if task["pending"]["video_time"] != cutoff:
                     raise ValueError(
@@ -1595,36 +1708,6 @@ class Session:
         speaking = bool(speech.strip())
         transitions = set(output["_terminate"]) | set(output["_wait_for_user"])
         if speaking:
-            if not output["_speech_tasks"]:
-                pending_ids = [
-                    t["id"]
-                    for t in proposed.values()
-                    if t["status"] == "active" and t["pending"]
-                ]
-                if pending_ids:
-                    raise ValueError(
-                        f"Reply target is ambiguous. Select one of the pending tasks {pending_ids} with tasks focus. "
-                        "Keep needed task declarations when repairing; rejected additions are not committed."
-                    )
-                if not allowed:
-                    raise ValueError(
-                        "Direct speech requires new user input or an active task; register continued work in tasks."
-                    )
-                if snapshot["audio_input"].get("pending"):
-                    raise ValueError("Direct reply must wait for input transcription")
-            if any(
-                j["kind"] == "answer"
-                and j["status"] == "ready"
-                and not changed.intersection(j["task_revisions"])
-                for j in self.jobs.values()
-            ):
-                raise ValueError(
-                    "A reply is still awaiting delivery; do not speak twice"
-                )
-            if not transitions <= set(output["_speech_tasks"]):
-                raise ValueError(
-                    "Task transition accompanying speech must address the same task; use tasks focus to select it."
-                )
             for tid in output["_speech_tasks"]:
                 task = proposed.get(tid)
                 if not task or task["status"] != "active":
@@ -1633,48 +1716,33 @@ class Session:
                     raise ValueError(
                         f"Task {tid} pending cutoff is {task['pending']['video_time']}, but this turn is {cutoff}; wait for its focused turn before speaking."
                     )
-        for op in output["tasks"]:
-            if op["op"] == "trigger" and proposed[op["task_id"]]["kind"] != "question":
-                replying = speaking and op["task_id"] in output["_speech_tasks"]
-                working = any(
-                    c["task_id"] == op["task_id"] and c["name"] in TASK_TOOLS
-                    for c in tools
+        for tid in transitions:
+            pending_delivery = any(
+                self._current(j)
+                and j["kind"] == "answer"
+                and tid in j.get("task_revisions", {})
+                and j["status"] == "ready"
+                for j in self.jobs.values()
+            )
+            speaks_for_task = speaking and tid in output["_speech_tasks"]
+            if pending_delivery and not speaks_for_task:
+                raise ValueError(
+                    "Settle this task's queued reply delivery before silently terminating/waiting. Other tasks, tools and transcription may continue independently."
                 )
-                if (
-                    not replying
-                    and not working
-                    and not snapshot["audio_input"].get("pending")
-                ):
-                    raise ValueError(
-                        "Trigger needs speech or a task tool now; to keep observing, omit trigger and leave the task armed"
-                    )
-        if not argument_errors:
-            for tid in transitions:
-                pending_delivery = any(
-                    self._current(j)
-                    and j["kind"] == "answer"
-                    and tid in j.get("task_revisions", {})
-                    and j["status"] == "ready"
-                    for j in self.jobs.values()
+            if not speaks_for_task:
+                proposed[tid].update(
+                    status="completed"
+                    if tid in output["_terminate"]
+                    else "waiting_for_user",
+                    pending=None,
                 )
-                if pending_delivery or snapshot["audio_input"].get("pending"):
-                    raise ValueError(
-                        "Task termination/wait_for_user must wait for reply delivery and input transcription. Tool progress does not block task transitions."
-                    )
-                if not speaking:
-                    proposed[tid].update(
-                        status="completed"
-                        if tid in output["_terminate"]
-                        else "waiting_for_user",
-                        pending=None,
-                    )
-                    changed.add(tid)
+                changed.add(tid)
         handled = {
             uid
             for op in [*output["tasks"], *output["preferences"]]
             for uid in op.get("source_input_ids", [])
         }
-        if speaking and not argument_errors:
+        if speaking:
             handled.update(allowed)
         return proposed, changed, tools, handled, argument_errors
 
@@ -1743,7 +1811,6 @@ class Session:
                 self.memory_schedule.accept(plan)
             if plan["due"] and not self.memory_schedule.pending:
                 self.memory_flush_requested = False
-        defer_speech = bool(argument_errors) and bool(output["speech"].strip())
         self.profiles.apply(output["preferences"], self.inputs, self.id)
         self.instructions = tasks
         self.handled_inputs.update(handled)
@@ -1821,14 +1888,9 @@ class Session:
                         "code": "invalid_tool_arguments",
                         "issues": copy.deepcopy(argument_errors[index]),
                         "executed": False,
-                        "speech_deferred": defer_speech,
                         "instruction": "Correct every listed issue and submit a new call, or abandon this call if unnecessary. Other calls may already be running; do not repeat them.",
                     },
                 )
-                if output["_terminate"]:
-                    job["error_details"]["task_termination_deferred"] = list(
-                        output["_terminate"]
-                    )
                 self.trace.emit(
                     "tool_argument_error",
                     turn_id=turn_id,
@@ -1844,15 +1906,7 @@ class Session:
                 self._run_tool(job), name=f"{self.id}:{job['id']}"
             )
         speech = output["speech"]
-        if defer_speech:
-            self.trace.emit(
-                "speech_deferred",
-                turn_id=turn_id,
-                speech=speech,
-                reason="invalid_tool_arguments",
-                video_time=snapshot["video_time"],
-            )
-        elif not speech.strip():
+        if not speech.strip():
             self.trace.emit(
                 "model_silent", turn_id=turn_id, video_time=snapshot["video_time"]
             )
@@ -1869,7 +1923,7 @@ class Session:
             for tid in output["_speech_tasks"]:
                 answer_sources.update(
                     tasks[tid].get("source_input_ids")
-                    or [tasks[tid]["source_input_id"]]
+                    or ([tasks[tid]["source_input_id"]] if tasks[tid].get("source_input_id") else [])
                 )
             if not output["_speech_tasks"]:
                 answer_sources.update(handled)
@@ -1886,8 +1940,8 @@ class Session:
                     tid: (tasks[tid]["pending"] or {}).get("id")
                     for tid in output["_speech_tasks"]
                 },
-                "termination_task_ids": output["_terminate"],
-                "waiting_task_ids": output["_wait_for_user"],
+                "termination_task_ids": [tid for tid in output["_terminate"] if tid in output["_speech_tasks"]],
+                "waiting_task_ids": [tid for tid in output["_wait_for_user"] if tid in output["_speech_tasks"]],
                 "video_time": snapshot["video_time"],
                 "result": {"text": speech},
             }
@@ -1897,7 +1951,7 @@ class Session:
                 task_id=primary_task,
                 task_ids=output["_speech_tasks"],
                 source_input_ids=sorted(answer_sources),
-                termination_task_ids=list(output['_terminate']),
+                termination_task_ids=list(self.jobs[jid]['termination_task_ids']),
                 text=speech,
                 video_time=snapshot["video_time"],
                 turn_id=turn_id,
@@ -1933,16 +1987,7 @@ class Session:
                     continue
                 # A completed inspection that warrants silence must not pin a
                 # continuous watch to an old cutoff through future compactions.
-                already_spoke = any(
-                    j["kind"] == "answer"
-                    and j["status"] == "delivered"
-                    and j.get("event_ids", {}).get(tid) == pending["id"]
-                    for j in self.jobs.values()
-                )
-                task.update(
-                    pending=None,
-                    armed=task["kind"] == "guidance" or not already_spoke,
-                )
+                task["pending"] = None
                 self.trace.emit(
                     "task_event_retired",
                     task_id=tid,
@@ -1952,14 +1997,12 @@ class Session:
 
     def _continue_idle_questions(self):
         """One bounded nudge per unanswered event; never spin while work is running."""
-        if any(
-            j["kind"] == "answer" and j["status"] == "ready" and self._current(j)
-            for j in self.jobs.values()
-        ):
-            return
         for tid, task in self.instructions.items():
             pending = task.get("pending")
             if task["kind"] != "question" or task["status"] != "active" or not pending:
+                continue
+            if any(j['kind']=='answer' and j['status']=='ready' and self._current(j)
+                   and tid in j.get('task_revisions',{}) for j in self.jobs.values()):
                 continue
             if pending["id"] in self.question_continuations:
                 continue
@@ -2024,8 +2067,6 @@ class Session:
                     )
                 if dependency["video_time"] > job["video_time"]:
                     raise ValueError("Dependency evidence exceeds the frozen cutoff")
-            if self.transcription and job["kind"] in {"delegate", "memory_retrieve"}:
-                await self.transcription.wait_until(job["video_time"])
             async with self.slots:
                 async with self.lock:
                     if not self._current(job) or job["status"] != "queued":
@@ -2083,7 +2124,7 @@ class Session:
                         args = job["arguments"]
                         target = self.jobs[args["job_id"]]
                         raw = json.dumps(
-                            result_metadata(target["result"]),
+                            model_result(target['kind'], target["result"]),
                             ensure_ascii=False,
                         )
                         result = {
@@ -2208,8 +2249,6 @@ class Session:
                             and task["pending"]["id"] == job["event_ids"][tid]
                         ):
                             task["pending"] = None
-                        if task["kind"] == "guidance":
-                            task["armed"] = True
                 self.trace.emit(
                     "answer_delivered",
                     receipt_id=receipt_id,
@@ -2303,7 +2342,9 @@ class Session:
             )
 
     async def flush_memory(self):
-        """Finish a short input tail; close() remains cancellation, never inference."""
+        """Legacy compatibility; full-window mode never reviews a short tail."""
+        if self.window_memory:
+            return self.state()
         if self.hierarchy and (self.memory_schedule.pending or self.pending_frames):
             return await self.submit(video_time=self.video_time, flush_memory=True)
         return self.state()

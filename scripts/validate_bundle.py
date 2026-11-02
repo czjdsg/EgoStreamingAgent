@@ -10,7 +10,8 @@ import sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from streaming_agent.agent_protocol import PROTOCOL_VERSION,PROMPT_REVISION,model_contract
-from streaming_agent.window_memory import review_schema
+from streaming_agent.window_memory import writer_contract
+from streaming_agent.pi_delegate import BRIDGE, SDK_VERSION
 
 
 def main():
@@ -23,7 +24,7 @@ def main():
         p=ROOT/name
         assert p.is_file() and not p.is_symlink(),f'Unexpected non-regular tracked file: {name}'
         assert p.stat().st_size<2*1024**2,f'Unexpected large file: {name}'
-        assert not set(p.relative_to(ROOT).parts)&{'runs','outputs','models','__pycache__','.venv'},name
+        assert not set(p.relative_to(ROOT).parts)&{'runs','outputs','models','__pycache__','.venv','node_modules','delegates'},name
         assert not name.endswith(('.local.json','.sqlite','.sqlite3','.mp4','.wav','.flac','.safetensors','.pem','.key')),name
         if name.startswith('data/'):
             assert p.name in {'README.md','datasets.json'} or p.name.endswith('.sources.example.json'),name
@@ -32,11 +33,17 @@ def main():
         assert not re.search(r'/(?:data[0-9]+|home)/[A-Za-z0-9_-]+/',text),f'Machine-specific path in {name}'
         total+=p.stat().st_size
     normal=model_contract({'features':{'hierarchical_memory':True,'activity_memory':True,'window_memory':True},
-        'enabled_tools':['memory_retrieve','memory_browse','memory_inspect','memory_expand','image_crop','read_result','delegate','profile_search']})[1]
+        'enabled_tools':['memory_retrieve','memory_browse','memory_inspect','image_crop','read_result','delegate','profile_search']})[1]
     assert 'memory' not in normal['properties']
-    assert 'memory' in review_schema(normal)['required']
+    writer=writer_contract()[1]
+    assert set(writer['properties'])=={'memory'} and writer['required']==['memory']
     assert json.loads((ROOT/'streaming_agent/schemas/foreground.schema.json').read_text())==normal
-    assert json.loads((ROOT/'streaming_agent/schemas/foreground.memory-update.schema.json').read_text())==review_schema(normal)
+    assert json.loads((ROOT/'streaming_agent/schemas/foreground.memory-update.schema.json').read_text())==writer
+    assert BRIDGE.is_file()
+    pi=json.loads((BRIDGE.parent/'package.json').read_text())
+    lock=json.loads((BRIDGE.parent/'package-lock.json').read_text())
+    assert pi['dependencies']['@earendil-works/pi-coding-agent']==SDK_VERSION
+    assert lock['packages']['node_modules/@earendil-works/pi-coding-agent']['version']==SDK_VERSION
     catalog=json.loads((ROOT/'data/datasets.json').read_text())['datasets']
     assert len({x['id'] for x in catalog})==len(catalog)
     assert all(not x['media_included_in_git'] and not x['labels_included_in_git'] for x in catalog)

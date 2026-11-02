@@ -48,3 +48,6 @@ data/*
 !data/README.md
 !data/datasets.json
 !data/*.sources.example.json
+
+node_modules/
+delegates/

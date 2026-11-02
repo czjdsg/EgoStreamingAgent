@@ -15,8 +15,6 @@ def task_record(task, inputs, cutoff=None):
     result["pending"] = (
         [{"video_time": task["pending"]["video_time"]}] if task["pending"] else []
     )
-    if task["kind"] != "question":
-        result["armed"] = task["armed"]
     notes = [
         (n["video_time"], i, n["text"])
         for i, n in enumerate(task.get("work_notes", []))
@@ -54,6 +52,46 @@ def result_metadata(result):
     return value
 
 
+_RECEIPT_DIAGNOSTICS = {
+    'archive_cutoff', 'observation_cutoff', 'cutoff', 'visibility', 'time_owner',
+    'model_image_writes', 'visual_index_source', 'score_rule', 'array_field_rule',
+    'images_attached', 'fields', 'frame_count', 'reference_frame_count',
+    'child_count', 'already_visible_count', 'bbox_pixels',
+}
+_RECORD_READS = {'memory_retrieve', 'memory_browse', 'memory_inspect'}
+
+
+def model_result(kind, result):
+    """Expose evidence and actionable read state, leaving raw jobs/logs untouched."""
+    value = result_metadata(result)
+    if kind not in _RECORD_READS | {'image_crop'}:
+        return value
+
+    def concise(item):
+        if isinstance(item, list):
+            return [concise(child) for child in item]
+        if not isinstance(item, dict):
+            return item
+        row = {key: concise(child) for key, child in item.items()
+               if key not in _RECEIPT_DIAGNOSTICS}
+        if 'activity' in row and 'interactions' in row and 'entities' in row:
+            # Complete entries already contain these same IDs in their children.
+            row.pop('children', None)
+            row.pop('entity_ids', None)
+        if row.get('parent') == row.get('entry_id'):
+            row.pop('entry_id', None)
+        return row
+
+    return concise(value)
+
+
+def model_error_details(details):
+    """Keep repair instructions tied to this call, without duplicate boilerplate."""
+    return {key: copy.deepcopy(details[key]) for key in (
+        'code', 'issues', 'speech_deferred', 'task_termination_deferred'
+    ) if key in details}
+
+
 def job_record(job, preview_chars):
     result = {k: copy.deepcopy(job[k]) for k in ("id", "kind", "status", "video_time")}
     if job["kind"] == "answer":
@@ -62,21 +100,19 @@ def job_record(job, preview_chars):
         result["arguments"] = copy.deepcopy(job["arguments"])
         if job["kind"] == "delegate":
             result["arguments"]["task_id"] = job["task_id"]
-    if job.get("storage_committed"):
-        result["storage_committed"] = True
-    if "error" in job:
+    if "error" in job and not (job.get('error_details') or {}).get('issues'):
         result["error"] = job["error"]
     if "error_details" in job:
-        result["error_details"] = copy.deepcopy(job["error_details"])
+        result["error_details"] = model_error_details(job["error_details"])
     if "result" in job:
-        value = result_metadata(job["result"])
+        value = model_result(job['kind'], job["result"])
         if job.get("deferred_image_ids"):
             value["deferred_image_ids"] = list(job["deferred_image_ids"])
         raw = json.dumps(value, ensure_ascii=False)
         # Small results stay structured instead of becoming escaped JSON strings.
         result["result"] = (
             copy.deepcopy(value)
-            if job["kind"] in {"read_result", "memory_index", "memory_browse", "memory_inspect", "memory_expand"}
+            if job["kind"] in {"read_result", "memory_index", "memory_browse", "memory_inspect"}
             or job["kind"] in {"memory_retrieve","memory_inspect"} and "entries" in value
             or result.get("kind") == "memory_retrieve"
             and "hierarchy" in value

@@ -30,21 +30,14 @@ GROUPS = {
     'forward': ('REC', 'SSR', 'CRR'),
 }
 TASK_INSTRUCTIONS = (
-    'Observe the video in order; before a user question remain silent with tasks empty. '
-    'Solve the current question using evidence through its video cutoff. Tool rounds at that '
-    'SAME cutoff are allowed. If the answer still needs evidence, keep working at that cutoff '
-    'instead of waiting for future video. '
-    'For a question with options, speech must contain only its one option letter. '
-    'Every choice question needs mode=choice with a new unique task_id and the question in text '
-    'and labeled alternatives in options. Faithful paraphrasing is allowed; preserve label meanings, including E when supplied. '
-    'For counting use mode=question if registering work and answer only one integer; '
-    'for binary questions answer only Yes or No. A binary query asks about the CURRENT '
-    'step or whether sufficient evidence exists NOW; do not wait for future frames. '
-    'Question/choice events are automatic; do not trigger/rearm. When current evidence suffices, '
-    'give speech and terminate the satisfied task using its explicit task_id. Tools may be requested '
-    'in that same response or remain running; their progress does not block task termination. '
-    'Never claim unseen tool results or repeat a ready/delivered reply. '
-    'The scored answer is only speech in the SAME response as terminate for that task; earlier speech is progress, and later replies cannot replace the first submission. '
+    'Observe in order; stay silent with tasks empty before a question. '
+    'Register each question with a new task_id. Options: mode=choice, preserve every label; '
+    'the submitted answer is one option letter. Counting/binary: mode=question; '
+    'the submitted answer is one integer or Yes/No. '
+    'Binary questions concern the CURRENT step or evidence available NOW. '
+    'Use evidence through the question cutoff; additional tool rounds stay at that cutoff, '
+    'never wait for future video. Submit speech and terminate(task_id) in the SAME response; '
+    'only that speech is scored, and the first submission is final. '
     'The footage can be first-person or third-person; ground descriptions in what is visible.'
 )
 
@@ -232,7 +225,7 @@ async def run_item(item, settings, directory, *, timeout=30*86400, resume_from=N
                 raise TimeoutError('Per-query inference budget exhausted')
             try:
                 await session.submit(frames=frames, text=observation['text'], video_time=observation['video_time'],
-                                     request_id=f'observation-{index}', flush_memory=index + 1 == len(plan))
+                                     request_id=f'observation-{index}')
                 replies = await settle(session, remaining,terminal_only=True)
             finally:
                 report['inference_seconds'] += time.monotonic() - begin

@@ -124,6 +124,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.instructions["T1"]["status"], "active")
         self.assertNotIn("task_ids", s.last_decision["output"]["speech"])
 
+    @unittest.skip('Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.')
     async def test_question_trigger_reuses_automatic_event_without_retry(self):
         s = self.session(
             lambda d, n: output(
@@ -160,6 +161,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         await s.wait_idle()
         self.assertEqual(s.instructions["T1"]["status"], "active")
 
+    @unittest.skip('Retired tool-failure veto on silent termination; current task lifecycle is independent of tool success.')
     async def test_failed_tool_arguments_explicitly_defer_silent_termination(self):
         s = self.session(
             lambda d, n: output(
@@ -178,6 +180,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(s.workers.calls, [])
 
+    @unittest.skip('Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.')
     async def test_update_then_trigger_uses_internal_current_revision(self):
         def respond(d, n):
             if n == 1:
@@ -219,6 +222,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.foreground.calls[-1][1 : 1 + len(first)], first)
         self.assertEqual(json.loads(first[-1]["content"])["tasks"][0]["task_id"],"T1")
 
+    @unittest.skip('Retired mandatory-focus rule; v30 allows standalone speech when task scope is ambiguous.')
     async def test_ambiguous_multi_task_reply_requires_focus(self):
         def respond(d, n):
             if n == 1:
@@ -243,6 +247,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             len([e for e in s.trace.events if e["event"] == "protocol_error"]), 1
         )
 
+    @unittest.skip('Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.')
     async def test_tools_then_silent_watch_can_advance_cutoff(self):
         def respond(d, n):
             if n == 1:

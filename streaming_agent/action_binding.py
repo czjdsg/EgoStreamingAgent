@@ -59,19 +59,28 @@ def bind_actions(session, output, data, snapshot=None):
             return candidates[0]
         if not candidates:
             raise ValueError(
-                "No user task exists. Leave tasks empty before a real user request; put visual observations in the memory array. Keep otherwise valid memory tool calls when repairing."
+                "No task target exists. Add a task before editing it, or use standalone speech/tools when no persistent task is needed."
             )
         raise ValueError(
             "Task target is ambiguous; specify a returned task_id in the task operation or delegate.arguments"
         )
 
-    def attach_source(op):
+    def attach_source(op, *, user_fact=False):
         if source is None:
-            raise ValueError(
-                "Task edits/preferences require a NEW trusted user input; observed evidence cannot authorize them"
+            if user_fact:
+                raise ValueError("User preferences require explicit trusted user input")
+            previous = known.get(op.get("task_id"), {})
+            op.update(
+                control_origin="assistant",
+                source_input_id=previous.get("source_input_id"),
+                source_input_ids=list(previous.get("source_input_ids", [])),
+                source_quote=previous.get("source_text", ""),
+                source_text=previous.get("source_text", ""),
             )
+            return
         # Full source is kept for provenance; it is not a model-generated quote.
         op.update(
+            control_origin="user_input",
             source_input_id=source["id"],
             source_input_ids=[u["id"] for u in sources],
             source_quote=source["text"],
@@ -128,24 +137,26 @@ def bind_actions(session, output, data, snapshot=None):
         speech_tasks = []
     if not value["speech"].strip():
         speech_tasks = []
-    elif len(active) > 1 and not speech_tasks:
-        raise ValueError(
-            "Several tasks are active; use tasks=[{op:focus, task_id:<returned ID>}] to select the reply target"
-        )
+    # Without an explicit/unambiguous task scope, speech is a standalone reply.
+    # Choosing to speak does not require inventing or editing a user task.
 
     for preference in value["preferences"]:
-        attach_source(preference)
+        attach_source(preference, user_fact=True)
     for index, call in enumerate(value["tools"]):
         call["_tool_index"] = index
         args = call["arguments"]
         # Invalid arguments still become failed receipts, rather than causing
         # a binder exception that discards otherwise valid independent actions.
         if call["name"] == "delegate":
-            call["task_id"] = (
-                None
-                if tool_argument_issues(call, index)
-                else select(args.get("task_id"))
-            )
+            call["task_id"] = None
+            if not tool_argument_issues(call, index):
+                if args.get("task_id"):
+                    call["task_id"] = select(args["task_id"])
+                else:
+                    try:
+                        call["task_id"] = select()
+                    except ValueError:
+                        pass
         elif call["name"] in MEMORY_READ_TOOLS | {"image_crop", "read_result"}:
             try:
                 call["task_id"] = select()

@@ -25,13 +25,13 @@
               "type": "string",
               "minLength": 1,
               "pattern": "\\S",
-              "description": "Desired interaction; compared with each stored interaction, taking the best match."
+              "description": "Search individual interactions; return selected matches grouped under their activities, without unrelated children."
             },
             "entity": {
               "type": "string",
               "minLength": 1,
               "pattern": "\\S",
-              "description": "Desired entity; compared with each stored entity, taking the best match."
+              "description": "Search individual entities; return selected matches grouped under their activities, without unrelated children."
             },
             "order": {
               "enum": [
@@ -43,7 +43,8 @@
             "limit": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 32
+              "maximum": 32,
+              "description": "Default 8. With interaction/entity conditions, limit child hits before grouping by activity; otherwise limit complete activity entries."
             },
             "time": {
               "oneOf": [
@@ -160,6 +161,75 @@
                 "interaction_id": {
                   "type": "string",
                   "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 128,
+                  "description": "When supplied, inspect this many unseen context frames near the interaction representatives. Omit limit and time to show representatives only."
+                },
+                "time": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "absolute": {
+                          "type": "object",
+                          "properties": {
+                            "start": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                            },
+                            "end": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                            }
+                          },
+                          "required": [
+                            "start",
+                            "end"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "absolute"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "relative": {
+                          "type": "object",
+                          "properties": {
+                            "start_ago": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                            },
+                            "end_ago": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                            }
+                          },
+                          "required": [
+                            "start_ago",
+                            "end_ago"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "relative"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "Exact time lookup, never vector scoring. Absolute: ISO 8601 timestamps with timezone. Relative: ISO 8601 durations before the CURRENT observation time, oldest first; PT5M/PT5M means five minutes ago, PT5M/PT0S means the last five minutes. Equal endpoints query an instant."
                 }
               },
               "required": [
@@ -185,104 +255,91 @@
                 "entity_id"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "activity_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 128,
+                  "default": 32,
+                  "description": "Uniformly sample unseen originals belonging to this activity; repeat to see additional frames."
+                },
+                "time": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "absolute": {
+                          "type": "object",
+                          "properties": {
+                            "start": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                            },
+                            "end": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                            }
+                          },
+                          "required": [
+                            "start",
+                            "end"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "absolute"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "relative": {
+                          "type": "object",
+                          "properties": {
+                            "start_ago": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                            },
+                            "end_ago": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
+                            }
+                          },
+                          "required": [
+                            "start_ago",
+                            "end_ago"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "relative"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "Exact time lookup, never vector scoring. Absolute: ISO 8601 timestamps with timezone. Relative: ISO 8601 durations before the CURRENT observation time, oldest first; PT5M/PT5M means five minutes ago, PT5M/PT0S means the last five minutes. Equal endpoints query an instant."
+                }
+              },
+              "required": [
+                "activity_id"
+              ],
+              "additionalProperties": false
             }
           ]
-        }
-      },
-      "required": [
-        "name",
-        "arguments"
-      ],
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "properties": {
-        "name": {
-          "const": "memory_expand"
-        },
-        "arguments": {
-          "type": "object",
-          "properties": {
-            "interaction_id": {
-              "type": "string",
-              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
-            },
-            "limit": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 32,
-              "default": 8,
-              "description": "Additional activity-context originals near this interaction's representative frames; not a model-labelled continuous event interval."
-            },
-            "time": {
-              "oneOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "absolute": {
-                      "type": "object",
-                      "properties": {
-                        "start": {
-                          "type": "string",
-                          "minLength": 1,
-                          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
-                        },
-                        "end": {
-                          "type": "string",
-                          "minLength": 1,
-                          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
-                        }
-                      },
-                      "required": [
-                        "start",
-                        "end"
-                      ],
-                      "additionalProperties": false
-                    }
-                  },
-                  "required": [
-                    "absolute"
-                  ],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "relative": {
-                      "type": "object",
-                      "properties": {
-                        "start_ago": {
-                          "type": "string",
-                          "minLength": 1,
-                          "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
-                        },
-                        "end_ago": {
-                          "type": "string",
-                          "minLength": 1,
-                          "pattern": "^P(?=\\d|T\\d)(?:\\d+D)?(?:T(?=\\d)(?:\\d+H)?(?:\\d+M)?(?:\\d+(?:\\.\\d+)?S)?)?$"
-                        }
-                      },
-                      "required": [
-                        "start_ago",
-                        "end_ago"
-                      ],
-                      "additionalProperties": false
-                    }
-                  },
-                  "required": [
-                    "relative"
-                  ],
-                  "additionalProperties": false
-                }
-              ],
-              "description": "Exact time lookup, never vector scoring. Absolute: ISO 8601 timestamps with timezone. Relative: ISO 8601 durations before the CURRENT observation time, oldest first; PT5M/PT5M means five minutes ago, PT5M/PT0S means the last five minutes. Equal endpoints query an instant."
-            }
-          },
-          "required": [
-            "interaction_id"
-          ],
-          "additionalProperties": false
         }
       },
       "required": [

@@ -121,7 +121,7 @@ class TaskToolIndependenceTests(unittest.IsolatedAsyncioTestCase):
         gate.set(); await session.wait_idle()
         self.assertEqual(session.jobs['tool_1']['status'], 'completed')
 
-    async def test_pending_reply_and_transcription_checks_remain(self):
+    async def test_queued_reply_delivery_remains_consistent_but_asr_does_not_gate_completion(self):
         for pending in ['delivery', 'transcription']:
             with self.subTest(pending=pending):
                 first = output(tasks=[copy.deepcopy(CHOICE)], speech='B' if pending == 'delivery' else '')
@@ -131,8 +131,12 @@ class TaskToolIndependenceTests(unittest.IsolatedAsyncioTestCase):
                 if pending == 'transcription':
                     snapshot['audio_input']['pending'] = ['audio-still-processing']
                 bound = bind_actions(session, {'tasks': [{'op': 'terminate', 'task_id': 'T1'}]}, data, snapshot)
-                with self.assertRaisesRegex(ValueError, 'reply delivery' if pending == 'delivery' else 'input transcription'):
-                    session._prepare(bound, snapshot, data)
+                if pending=='delivery':
+                    with self.assertRaisesRegex(ValueError, 'reply delivery'):
+                        session._prepare(bound, snapshot, data)
+                else:
+                    prepared=session._prepare(bound, snapshot, data)
+                    self.assertEqual(prepared[0]['T1']['status'],'completed')
                 self.assertEqual(session.instructions['T1']['status'], 'active')
 
     async def test_explicit_user_cancel_still_invalidates_associated_work(self):

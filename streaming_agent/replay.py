@@ -233,9 +233,6 @@ async def run(args):
         if pending:
             await asyncio.wait_for(asyncio.gather(*pending), args.timeout)
         drained = await settle(session, args.timeout) and drained
-        if drained:
-            await session.flush_memory()
-            drained = await settle(session, args.timeout) and drained
         counts = Counter(e["event"] for e in session.trace.iter_events())
         report = {
             "mode": args.mode,

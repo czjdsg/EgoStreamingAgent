@@ -35,10 +35,15 @@ class JsonThinkingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(requests[0]['enable_thinking'])
                 self.assertFalse(requests[0]['chat_template_kwargs']['enable_thinking'])
                 system = requests[0]['messages'][0]['content']
-                schema = json.loads(system.split('\nNormal output_schema: ')[1])
-                self.assertIn('thinking', schema['properties'])
-                self.assertNotIn('thinking', schema['required'])
-                self.assertNotIn('memory', schema['properties'])
+                shown_schema = json.loads(system.split('\nNormal output_schema:', 1)[1])
+                self.assertIn('thinking', shown_schema['properties'])
+                self.assertNotIn('thinking', shown_schema['required'])
+                self.assertNotIn('memory', shown_schema['properties'])
+                if fmt == 'json_schema':
+                    schema = requests[0]['response_format']['json_schema']['schema']
+                    self.assertIn('thinking', schema['properties'])
+                    self.assertNotIn('thinking', schema['required'])
+                    self.assertNotIn('memory', schema['properties'])
 
     async def test_thinking_history_is_byte_identical_in_later_http_requests(self):
         client = await self.client(thinking=True)

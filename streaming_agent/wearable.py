@@ -33,9 +33,9 @@ from .workers import Workers
 
 TASKS = ("egoproactive", "egoconv", "egolongqa")
 TASK_INSTRUCTIONS = {
-    "egoproactive": "Provide proactive procedural guidance for the initial query. Use mode=guidance, not a watch mode, even if the query says remind/watch. Add that task once and keep it active throughout the stream; do not terminate it when an activity seems finished. Give brief next steps, corrections or warnings only when useful and grounded. With pending=[] and armed=true, use trigger + speech for an intervention; the first intervention may add guidance with a new unique task_id, trigger that ID and speak in one output. An existing pending event needs no extra trigger. A ready reply needs silence while the harness delivers it. Guidance automatically rearms after delivery. Otherwise remain silent without trigger/rearm. Avoid generic tutorials, repeated instructions and benchmark tags.",
-    "egoconv": "Answer each arriving question concisely using evidence through its video cutoff and your own earlier replies. Tool rounds at that cutoff are allowed; omit speech while gathering needed evidence rather than waiting for future video. Register each question as mode=question with a new unique task_id, even when immediately answerable, not a silent guidance/watch task. Questions create their event automatically; omit trigger/rearm. After receiving the needed results, answer with speech and terminate the satisfied question with its explicit task_id. Only speech in the SAME output as terminate is submitted. Do not repeat a ready/delivered reply or invent future questions or reference answers.",
-    "egolongqa": "Observe the video in order. Before the final question stay silent with tasks empty, while completing any explicitly requested activity-record updates. Solve the current question using the current window and earlier records as needed. Tool rounds at the SAME video cutoff are allowed; omit speech while gathering evidence. Register each question as mode=choice with a new unique task_id, even when immediately answerable, with the question in text and labeled alternatives in options={A:...,B:...,C:...,D:...}; faithful paraphrasing is allowed while preserving label meanings. Its event is automatic; omit trigger/rearm. When the evidence supports the answer, speech must contain only one option letter A, B, C or D; terminate the satisfied registered task with its explicit task_id. Only speech in the SAME output as terminate is submitted; later replies do not replace it. Do not speak interim progress or repeat a ready/delivered reply.",
+    "egoproactive": "Use one mode=guidance task with a new task_id for the initial request, even if it says remind/watch. Keep it active throughout the stream; do not terminate. Give brief, grounded next steps/corrections/warnings directly in speech only when useful; otherwise stay silent. Use your earlier replies to avoid repeated advice. Avoid generic tutorials and benchmark tags.",
+    "egoconv": "Register each arriving question as mode=question with a new task_id. Answer concisely using evidence through its cutoff and earlier dialogue; tool rounds may continue at that cutoff. Submit speech and terminate(task_id) in the SAME output; only that speech is scored. Never anticipate later questions or reference answers.",
+    "egolongqa": "Observe in order; stay silent with tasks empty before the question. Register it as mode=choice with a new task_id, retaining the question and ALL labeled options. Use current context and retrieve earlier evidence if needed, at the SAME cutoff. Submit only an option letter in speech plus terminate(task_id) in the SAME output; the first submission is final. No interim progress speech.",
 }
 
 
@@ -438,7 +438,6 @@ async def run_case(
                         text=observation["text"],
                         video_time=observation["video_time"],
                         request_id=f"batch-{index}",
-                        flush_memory=index == len(observations) - 1,
                     )
                     utterances = await settle(
                         session,

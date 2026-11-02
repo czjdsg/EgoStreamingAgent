@@ -67,13 +67,13 @@
         },
         {
           "source_field": "原状态与prompt关系",
-          "target_field": "tasks.trigger/rearm/terminate/cancel/focus；delegate/profile_search",
+          "target_field": "tasks.update/terminate/cancel/focus；Pi delegate/profile_search",
           "classification": "unavailable",
           "reason": "没有harness生命周期、后台委派、用户档案操作gold；不能用文件名with_tool或训练数据来源推断工具轨迹。"
         }
       ],
       "missing_supervision": [
-        "窗口末的第一人称地点、活动分段、关键交互/实体、0–3个代表原图与跨窗增量更新。",
+        "独立调用的活动ID、稀疏修改、第一人称地点及活动发生段、关键交互/实体、0–3个代表原图与跨窗增量更新。",
         "全会话唯一模型task_id、任务注册/触发/重复提醒/结束/取消，以及speech实际交付后生命周期。",
         "结构化记忆工具调用与回执、缺证据后的读取/裁剪/再回答、后台委派和profile动作。",
         "统一可重建媒体映射、逐视频音轨/offset核验；其他collection与Core媒体来源不同。",
@@ -145,13 +145,13 @@
         },
         {
           "source_field": "原状态与prompt关系",
-          "target_field": "tasks.trigger/rearm/terminate/cancel/focus；delegate/profile_search",
+          "target_field": "tasks.update/terminate/cancel/focus；Pi delegate/profile_search",
           "classification": "unavailable",
           "reason": "没有harness生命周期、后台委派、用户档案操作gold；不能用文件名with_tool或训练数据来源推断工具轨迹。"
         }
       ],
       "missing_supervision": [
-        "窗口末的第一人称地点、活动分段、关键交互/实体、0–3个代表原图与跨窗增量更新。",
+        "独立调用的活动ID、稀疏修改、第一人称地点及活动发生段、关键交互/实体、0–3个代表原图与跨窗增量更新。",
         "全会话唯一模型task_id、任务注册/触发/重复提醒/结束/取消，以及speech实际交付后生命周期。",
         "结构化记忆工具调用与回执、缺证据后的读取/裁剪/再回答、后台委派和profile动作。",
         "统一可重建媒体映射、逐视频音轨/offset核验；其他collection与Core媒体来源不同。",
@@ -213,7 +213,7 @@
         },
         {
           "source_field": "task_type + query + response分组",
-          "target_field": "tasks.add/trigger/rearm/terminate及task_id",
+          "target_field": "tasks.add/update/terminate及task_id",
           "classification": "relabel",
           "reason": "task_type不是任务生命周期；ID须派生并自声明，模式/条件清除/终止时机需补标。终止与工具进度独立。"
         },
@@ -225,7 +225,7 @@
         },
         {
           "source_field": "旁白/视觉问答内容",
-          "target_field": "窗口末place/activity/interactions/entities",
+          "target_field": "独立记忆调用memory.id/place/activity/interactions/entities",
           "classification": "relabel",
           "reason": "不是第一人称记忆标注；须看128帧审阅窗分活动、选0–3代表帧、标实体，普通轮不写。"
         },
@@ -315,7 +315,7 @@
         },
         {
           "source_field": "监测指令语义，如whenever/first time",
-          "target_field": "tasks.add.mode=watch_repeat/watch_once；trigger/rearm",
+          "target_field": "tasks.add.mode=watch_repeat/watch_once；直接speech/tools及terminate",
           "classification": "relabel",
           "reason": "模式需规则+人工核验；源数据未标我们的触发/重置生命周期，不由响应条数直接决定。"
         },
@@ -351,7 +351,7 @@
         },
         {
           "source_field": "response文本与视觉媒体",
-          "target_field": "窗口末memory.place/activity/interactions/entities",
+          "target_field": "独立记忆调用memory.id/place/activity/interactions/entities",
           "classification": "relabel",
           "reason": "对外回答不等于第一人称记忆。需按128帧窗口看真实证据补地点/活动/关键交互/实体，并仅填0–3个已观察代表帧。"
         },
@@ -366,7 +366,7 @@
         "模型自声明多任务ID及每条用户请求、回复、工具的task归属；sample_id不提供这些。",
         "任务terminate独立于工具排队/运行/完成；任务结束后返回的工具结果不能隐式重开任务。",
         "后台接收/执行成功或失败、过时结果、取消后结果、分页read_result、播放确认与最终正式答案锁。",
-        "窗口末第一人称place/activity、精简交互、0–3代表原图及实体frame_id；相邻窗口继续/切活动判断。",
+        "独立调用的活动ID、稀疏修改、第一人称place/activity、精简交互、0–3代表原图及实体frame_id；相邻窗口继续/切活动判断。",
         "结构化memory_retrieve(time/place/activity/interaction/entity)与inspect/expand证据链；偏好记忆。",
         "全量缺省沉默的穷尽性、真实媒体与标注的时钟核验；不能由四条样本估计可转换百分比。"
       ],
@@ -532,7 +532,7 @@
       ],
       "missing_supervision": [
         "SFT逐帧源timestamp manifest",
-        "harness任务结束/清除条件/rearm",
+        "harness任务结束/取消条件及去重提醒",
         "窗口记忆和已观察frame ID",
         "所有工具与回执",
         "用户偏好/音频"
@@ -649,7 +649,7 @@
         },
         {
           "source_field": "无原生字段",
-          "target_field": "窗口记忆写入及检索/inspect/expand轨迹",
+          "target_field": "独立窗口记忆写入及检索/inspect轨迹",
           "classification": "relabel",
           "reason": "需要独立人工/模型rollout标注；目标时间不是数据库ID或原图ID。"
         },
@@ -764,5 +764,8 @@
       "media_included_in_git": false,
       "labels_included_in_git": false
     }
-  ]
+  ],
+  "mapping_protocol": 30,
+  "mapping_updated_at": "2026-11-03",
+  "mapping_note": "Source availability checks retain their original checked_at date. Mapping notes now target autonomous-tasks-20261103: independent memory writer, model-chosen activity IDs with sparse patches, direct ongoing-task replies, and Pi delegate receipts."
 }

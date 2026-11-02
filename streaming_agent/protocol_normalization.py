@@ -8,7 +8,6 @@ TOOLS = {
     "keyframe_write",
     "memory_retrieve",
     "memory_inspect",
-    "memory_expand",
     "memory_browse",
     "image_crop",
     "delegate",

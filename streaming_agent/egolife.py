@@ -355,8 +355,7 @@ async def run_case(question, clips, plan, settings, directory, *, timeout=7 * 86
                     async with asyncio.timeout(remaining):
                         await session.submit(frames=frames,
                             text=question_text(question) if observation['question'] else None,
-                            video_time=observation['video_time'], request_id=f'batch-{index}',
-                            flush_memory=index == len(plan['observations']) - 1)
+                            video_time=observation['video_time'], request_id=f'batch-{index}')
                         utterances = await settle(session, remaining - (time.monotonic() - call_start),terminal_only=True)
                 finally:
                     report['inference_seconds'] += time.monotonic() - call_start

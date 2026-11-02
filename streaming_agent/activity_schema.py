@@ -1,6 +1,8 @@
 """Small, image-free intentions for a place/activity journal."""
 import copy
 
+MAX_IMAGE_READ = 128
+DEFAULT_ACTIVITY_IMAGE_READ = 32
 
 def obj(properties, required=(), **extra):
     return dict(type='object', properties=properties, required=list(required), additionalProperties=False, **extra)
@@ -37,10 +39,11 @@ def arguments(id_schema):
     level = {'enum': ['activity', 'interaction', 'entity', 'place']}
     search = obj({'place': {**TEXT, 'description':'Desired place; compared only with stored place text.'},
                   'activity': {**TEXT, 'description':'Desired activity; compared only with stored activity text.'},
-                  'interaction': {**TEXT, 'description':'Desired interaction; compared with each stored interaction, taking the best match.'},
-                  'entity': {**TEXT, 'description':'Desired entity; compared with each stored entity, taking the best match.'},
+                  'interaction': {**TEXT, 'description':'Search individual interactions; return selected matches grouped under their activities, without unrelated children.'},
+                  'entity': {**TEXT, 'description':'Search individual entities; return selected matches grouped under their activities, without unrelated children.'},
                   'order': {'enum': ['relevance', 'earliest', 'latest']},
-                  'limit': {'type': 'integer', 'minimum': 1, 'maximum': 32},
+                  'limit': {'type': 'integer', 'minimum': 1, 'maximum': 32,
+                            'description':'Default 8. With interaction/entity conditions, limit child hits before grouping by activity; otherwise limit complete activity entries.'},
                   **common},
                  anyOf=[{'required': [k]} for k in ['place', 'activity', 'interaction', 'entity', 'time']])
     browse = obj({'node_id': id_schema, 'level': level,
@@ -48,12 +51,20 @@ def arguments(id_schema):
                   'limit': {'type': 'integer', 'minimum': 1, 'maximum': 32}, **common},
                  **{'not': {'required': ['node_id', 'level']}})
     inspect={'oneOf':[
-        obj({'interaction_id':id_schema},['interaction_id']),
-        obj({'entity_id':id_schema,'frame_id':{**TEXT,'description':'Optional known reference image of this entity. Omit for its latest cited view.'}},['entity_id'])]}
+        obj({'interaction_id':id_schema,
+             'limit':{'type':'integer','minimum':1,'maximum':MAX_IMAGE_READ,
+                      'description':'When supplied, inspect this many unseen context frames near the interaction representatives. Omit limit and time to show representatives only.'},
+             **common},['interaction_id']),
+        obj({'entity_id':id_schema,'frame_id':{**TEXT,'description':'Optional known reference image of this entity. Omit for its latest cited view.'}},['entity_id']),
+        obj({'activity_id':id_schema,
+             'limit':{'type':'integer','minimum':1,'maximum':MAX_IMAGE_READ,'default':DEFAULT_ACTIVITY_IMAGE_READ,
+                      'description':'Uniformly sample unseen originals belonging to this activity; repeat to see additional frames.'},
+             **common},['activity_id'])]}
     expand=obj({'interaction_id':id_schema,
-                'limit':{'type':'integer','minimum':1,'maximum':32,'default':8,
+                'limit':{'type':'integer','minimum':1,'maximum':MAX_IMAGE_READ,'default':8,
                          'description':'Additional frames to sample uniformly within the interaction, excluding originals already visible in context.'},
                 **common},['interaction_id'])
+    # The old backend adapter still validates its input; it is not a model tool.
     return {'memory_record': copy.deepcopy(RECORD), 'memory_retrieve': search, 'memory_browse': browse,
             'memory_inspect':inspect,'memory_expand':expand}
 
@@ -103,7 +114,7 @@ Memory commits before speech/task side effects. Do not resubmit an already commi
 because its asynchronous text index is pending. An ended activity does not end a user task.
 Prioritize original frames and exchanges still visible in the current context. Only when the
 needed evidence has left this context use memory_retrieve (place/activity/interaction/entity and time),
-memory_browse (navigate known IDs), memory_inspect (interaction_id OR entity_id), or memory_expand (interaction_id). Reads expose only
+memory_browse (navigate known IDs), or memory_inspect (activity_id OR interaction_id OR entity_id). Reads expose only
 archived windows after a context rotation. Current-window writes are hidden from retrieval.
 Place, activity, interaction and entity have separate text embeddings. Time is NOT embedded.
 memory_retrieve accepts only named text conditions: place, activity, interaction and entity.
@@ -118,16 +129,21 @@ or time:{"relative":{"start_ago":"PT1H","end_ago":"PT30M"}}. Relative durations 
 CURRENT observation time, even when reading archived windows. PT5M/PT5M asks about five minutes
 ago; PT5M/PT0S asks about the last five minutes. Harness calculates the interval. Do not calculate
 dates yourself. A time-only lookup needs no text condition or vector call. Querying a time range returns
-whole overlapping activity entries, including their other interactions/entities and frame IDs.
-Retrieval returns COMPLETE entries (all fields and evidence references), WITHOUT images.
-memory_inspect takes exactly one interaction_id OR entity_id, never entry_ids or a bare
+whole overlapping activity entries when no interaction/entity condition is supplied. With
+interaction/entity conditions, return only selected matching children and their parent activity,
+grouping hits from the same activity and omitting unqueried/unmatched siblings. limit caps child
+hits before grouping (default8); activity/place/time-only queries retain complete entries. No images.
+memory_inspect takes exactly one activity_id OR interaction_id OR entity_id, never entry_ids or a bare
 frame_ids list. An interaction returns ONLY its model-selected representative_frame_ids
 (up to three originals), with its text/time. An entity returns its latest cited original;
-optional frame_id selects another known cited view of that same entity. Upper-level full
-entries are already in memory_retrieve; inspect does not repeat them.
-If the representatives do not answer the question, call memory_expand with interaction_id
-and optional limit (default 8, max32) to uniformly sample ADDITIONAL archived frames of that
-interaction. Already-visible originals are excluded. Optional time uses the SAME absolute or
+optional frame_id selects another known cited view of that same entity. An activity samples
+its saved originals even without interactions/entities: optional time and limit (default32,
+max128); repeat for unseen frames or narrow time. Parent activity context is already in
+memory_retrieve; inspect does not repeat the whole activity.
+If the representatives do not answer the question, call memory_inspect with the same
+interaction_id and limit=1..128 to inspect additional nearby context frames. Supplying time
+also selects context frames (default 8 when limit is omitted). Already-visible originals
+are excluded. Optional time uses the SAME absolute or
 relative format as retrieve, narrowing the interaction before sampling. Repeat expansion if
 needed or narrow the time range for more detail. Originals remain fully archived regardless
 of representatives. Only returned_frame_ids or already_visible_frame_ids have images in the
@@ -153,12 +169,15 @@ archives, not model-selected storage. All allocated IDs and times are maintained
 or place opens a new observed timeline segment; task termination is separate.
 memory_retrieve accepts named place/activity/interaction/entity text conditions, NOT query/fields.
 Filter by time FIRST, then score each supplied condition against its own stored field, sum
-with equal weight and rank. Return full entries without images. Time is never an embedding:
+with equal weight and rank. Interaction/entity queries return selected matching children grouped
+under their parent activity, without unrelated siblings. limit caps child hits before grouping;
+other queries return complete activity entries. No images. Time is never an embedding:
 time:{"relative":{"start_ago":"PT5M","end_ago":"PT0S"}} or
 time:{"absolute":{"start":"2026-01-01T08:00:00+08:00","end":"2026-01-01T09:00:00+08:00"}}.
 Relative durations are anchored to the current observation, not the archive cutoff.
-memory_inspect accepts interaction_id OR entity_id (with optional frame_id for that entity),
-not entry_ids or arbitrary frame_ids. memory_expand(interaction_id,limit?,time?) samples more
+memory_inspect accepts activity_id (optional time and limit, default32/max128),
+interaction_id OR entity_id (with optional frame_id for that entity),
+not entry_ids or arbitrary frame_ids. memory_inspect(interaction_id,limit,time?) samples more
 frames from that interaction, excluding originals already visible. Representative selections
 are representative_frame_ids (at most three original IDs inside the interaction span).
 These replace the prior selection for the same interaction; empty means no representative. Do not use level or include_images in memory_retrieve.

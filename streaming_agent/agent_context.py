@@ -21,6 +21,7 @@ class AgentConfig:
     real_time_source: str = "real"
     input_buffer_frames: int = 16
     context_frame_budget: int = 128
+    extra_image_budget: int = 128
     memory_update_interval_rounds: int = 1
     memory_on_rotation: bool = True
     audio_context_segments: int = 16
@@ -78,9 +79,9 @@ class AgentConfig:
                 "observation_interval",
             } and not isinstance(value, int):
                 raise ValueError(f"{name} must be an integer")
-            if name == "observation_interval":
+            if name in {"observation_interval", "extra_image_budget"}:
                 if value < 0:
-                    raise ValueError("observation_interval must be nonnegative")
+                    raise ValueError(f"{name} must be nonnegative")
             elif value <= 0:
                 raise ValueError(f"{name} must be positive")
         if self.context_frame_budget < self.input_buffer_frames:

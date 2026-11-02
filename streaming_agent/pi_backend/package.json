@@ -1,0 +1,11 @@
+{
+  "name": "streaming-pi-delegate",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.5.0"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

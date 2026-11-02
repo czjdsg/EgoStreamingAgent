@@ -53,8 +53,7 @@ class ChoiceSchemaTests(unittest.TestCase):
 
     def test_choice_question_and_options_are_not_cut_to_a_short_label(self):
         validate({'tasks': [choice(text='Q' * 5000, options={'A': 'a' * 5000, 'B': 'b' * 5000})]})
-        with self.assertRaises(ContractError):
-            validate({'tasks': [{'op': 'add', 'task_id': 'T1', 'mode': 'question', 'text': 'Q' * 5000}]})
+        validate({'tasks': [{'op': 'add', 'task_id': 'T1', 'mode': 'question', 'text': 'Q' * 5000}]})
 
     def test_paraphrased_question_and_options_are_accepted_without_rewriting(self):
         item=choice(text='Where did the purple parcel go? Reply with its option label.',

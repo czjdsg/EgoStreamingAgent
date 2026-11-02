@@ -2,10 +2,12 @@
 
 | 模块 | 责任 |
 |---|---|
-| runtime / action_binding / task_contract | 唯一前台循环、任务事务、可信用户来源、焦点、工具并发与交付 |
-| foreground / agent_protocol / window_memory | OpenAI兼容图文请求、动态JSON合同、窗口审阅 |
-| agent_context / memory_schedule | 只追加上下文、图像预算、换窗和尾窗flush |
-| activity_memory / activity_evidence / activity_keyframes | 第一人称活动条目、字段检索、代表帧、原图回看 |
+| runtime / action_binding / task_contract | 唯一前台循环、自主任务事务、焦点、工具并发与交付 |
+| foreground / agent_protocol / session_prompt / prompt_schema | 按真实会话能力编译提示词、普通轮合同、模型可读schema |
+| window_memory / activity_patches | 独立窗口记忆调用、活动ID与稀疏增量修改 |
+| agent_context / memory_schedule | 只追加上下文、图像预算和换窗；评测入口按各自时点策略处理尾窗 |
+| activity_memory / activity_evidence / activity_keyframes | 第一人称活动条目、匹配子项检索、代表帧、原图回看 |
+| workers / pi_delegate / pi_backend | 异步委托、Pi SDK桥接、证据打包、进程组取消 |
 | evidence_store / memory_images | 原帧归档与证据读写；兼容内部存储辅助功能 |
 | transcription / audio_input / egolife_audio | 因果音频切块、外部ASR、可用转写时间 |
 | checkpoints / recording_eval | 状态、数据库、原图引用的一致快照；长录制续跑 |
@@ -17,7 +19,11 @@
 
 embedding使用 `/embeddings`，输入是包含文字content块的messages，输出读取 `data[0].embedding`。服务需要支持这种消息式embedding请求，而不只是普通的字符串input。当前只索引记忆字段文字；不配置embedding时退化为词项匹配。
 
-可选ASR使用 `/chat/completions` 和 `audio_url` WAV data URL，不是 `/audio/transcriptions`；转写按segment增量更新。可选后台服务需要实现 `/v1/solve`，接收 `question/context/frames/video_cutoff`，返回 `text` 等结果；不能把普通LLM端点不经适配直接配置为background。
+可选ASR使用 `/chat/completions` 和 `audio_url` WAV data URL；转写按segment增量更新。
+
+可选后台由本地 `PiDelegate` 启动独立 Node.js 进程，运行固定版本的官方 Pi SDK。`background.base_url` 是 OpenAI兼容模型API根地址，通常以 `/v1` 结尾；Pi 向其 `/chat/completions` 发流式工具请求。模型需支持 function tool calls，视觉证据还需要图像输入能力。旧版 `/v1/solve` 配置需迁移。
+
+每次委托的冻结证据写入独立 `work/evidence/context.json`，图片按原始字节保存；Pi 的工具在该工作目录起步。结果按普通异步工具回执交还前台。超时/取消会终止对应进程组；凭据经 stdin 传入并从宿主轨迹中遮盖。安装、工具配置和图片URL发布见 [Pi说明](../streaming_agent/pi_backend/README.md)。
 
 ## 图片传输
 

@@ -69,7 +69,10 @@ class RecordingTests(unittest.IsolatedAsyncioTestCase):
 
     def respond(self, data, n):
         fresh = [u for u in data['user_inputs'] if not u['processed']]
-        memory = [initial()] if data.get('memory_update') and not data['memory_state']['activity'] else []
+        state = data.get('memory_state') or {}
+        memory = [dict(id='activity_1', **initial())] if data.get('memory_update') and not state.get('active_id') else []
+        if not data.get('memory_update') or 'active_id' not in state:
+            memory = [initial()] if data.get('memory_update') and not state.get('activity') else []
         if fresh:
             text = fresh[-1]['text']
             letter = 'A' if text == 'first' else 'B'
@@ -156,7 +159,7 @@ class RecordingTests(unittest.IsolatedAsyncioTestCase):
             _, report = await run_recording(self.recording([public('a', 1.25, 'first')]),
                 config, self.root/'window-only', minimum_free_bytes=0)
         self.assertEqual(report['status'], 'completed', report)
-        review_cutoffs = [latest_data(c)['observation_cutoff'] for c in model.calls
+        review_cutoffs = [latest_data(c)['observation_cutoff'] for c in model.memory_calls
                           if latest_data(c).get('memory_update')]
         self.assertNotIn(1.25, review_cutoffs)
         self.assertEqual(review_cutoffs, [3, 7])

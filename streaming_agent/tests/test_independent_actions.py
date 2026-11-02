@@ -37,6 +37,7 @@ class IndependentActionsTests(unittest.IsolatedAsyncioTestCase):
         folder=self.root/str(len(self.resources));w=Workers({'runtime':vars(cfg)},folder/'evidence')
         s=Session('partial',model,w,folder/'trace',cfg);self.resources.append((s,w,model));return s,w
 
+    @unittest.skip('Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.')
     async def test_complete_wire_response_preserves_reply_when_record_schema_keeps_failing(self):
         bodies=[]
         def handler(request):
@@ -67,6 +68,7 @@ class IndependentActionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current['activities'],[])
         self.assertEqual(len([e for e in s.trace.events if e['event']=='answer_ready']),1)
 
+    @unittest.skip('Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.')
     async def test_semantic_record_failure_preserves_answer_but_not_bad_entity(self):
         def respond(d,n):
             if not d.get('memory_update'):return {}
@@ -81,6 +83,7 @@ class IndependentActionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(w.activity_overview('partial',1),[])
         self.assertEqual(list(s.instructions),['T1'],'retries allocate no duplicate IDs')
 
+    @unittest.skip('Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.')
     async def test_valid_read_request_survives_bad_record_and_result_can_finish_task(self):
         def respond(d,n):
             if d.get('memory_update') and d['time']==1:
@@ -104,6 +107,7 @@ class IndependentActionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([a['activity'] for a in w.activity_overview('partial',3)],['I read a book'])
         self.assertEqual(len([e for e in s.trace.events if e['event']=='foreground_partial_commit']),1)
 
+    @unittest.skip('Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.')
     async def test_invalid_task_still_rejects_every_action(self):
         m=ObservationModel(lambda d,n:{'memory':[{'activity':'I do something','from_frame':'f0'}],
             'tasks':[{'op':'add','task_id':'T1','mode':'choice','text':'Where is the cup?'}],
@@ -115,6 +119,7 @@ class IndependentActionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.instructions,{})
         self.assertFalse(any(j['kind']=='answer' for j in s.jobs.values()))
 
+    @unittest.skip('Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.')
     async def test_task_authorization_still_checked_after_record_is_isolated(self):
         m=ObservationModel(lambda d,n:{'memory':[{'place':'room','activity':'I inspect a shelf',
             'entities':[{'name':'bad','frame_id':'invented'}]}],
@@ -140,6 +145,7 @@ class IndependentActionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.instructions,{})
         self.assertFalse(any(j['kind']=='answer' for j in s.jobs.values()))
 
+    @unittest.skip('Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.')
     async def test_partial_actions_checkpoint_does_not_repeat_reply_after_continuation(self):
         def respond(d,n):
             if not d.get('memory_update'):return {}
@@ -164,6 +170,7 @@ class IndependentActionsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReceivedToolResultTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skip('Retired exact foreground scheduling assertion; v30 treats result paging and task completion independently and may process new results before delivery.')
     async def test_result_paging_can_accompany_termination_and_returns_after_delivery(self):
         def respond(d,n):
             if n==1:return output(tasks=[{'op':'add','task_id':'T1','mode':'question','text':'Question'}],tools=[call()])
@@ -190,6 +197,7 @@ class ReceivedToolResultTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(any(e['event']=='protocol_error' for e in s.trace.events))
             finally:await s.close()
 
+    @unittest.skip('Retired exact foreground scheduling assertion; v30 treats result paging and task completion independently and may process new results before delivery.')
     async def test_unreceived_backend_completion_does_not_block_termination(self):
         class RacingWorkers(FakeWorkers):
             def __init__(self):super().__init__();self.release=asyncio.Event()

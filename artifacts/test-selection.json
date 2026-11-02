@@ -5,7 +5,7 @@
     "errors": 39,
     "skipped": 3
   },
-  "reason": "The source directory mixes retired memory/wire contracts with current v25 tests. Export excludes whole conflicting test modules rather than changing runtime behavior. Shared fixtures are retained as non-discovered fixtures_ modules. The current focused 63-test contract suite had passed before export.",
+  "reason": "The development source mixes historical contracts with protocol 30. Existing retired TestCase modules remain excluded, with their shared fixtures exported. Eighteen obsolete assertions in retained modules are explicitly skipped with reasons; replacement current-contract modules are listed below. Runtime behavior was not changed to satisfy older tests.",
   "excluded_mixed_contract_modules": [
     "test_active_memory_state",
     "test_activity_overview",
@@ -53,6 +53,8 @@
     "test_unified_context": "fixtures_unified_context"
   },
   "included_test_modules": [
+    "test_activity_id_patches",
+    "test_activity_inspect_images",
     "test_activity_memory",
     "test_audio_input",
     "test_batch_memory_scope",
@@ -60,23 +62,31 @@
     "test_checkpoints",
     "test_choice_tasks",
     "test_conditional_memory_prompt",
+    "test_direct_task_replies",
     "test_egolife",
     "test_egolife_audio",
     "test_egomemreason",
     "test_egomemreason_scoring",
     "test_estp",
     "test_explicit_task_ids",
+    "test_focused_retrieve",
     "test_foreground_transport",
     "test_image_services",
     "test_image_transport",
     "test_independent_actions",
+    "test_ipibench",
+    "test_ipibench_window_hits",
     "test_keyframe_interactions",
     "test_memory_flags",
     "test_no_placeholder_memory",
     "test_ovobench",
+    "test_pi_delegate",
     "test_protocol8",
+    "test_readable_schema",
     "test_recording_eval",
     "test_representative_memory",
+    "test_separate_memory",
+    "test_session_prompts",
     "test_speech_string",
     "test_speech_text_only",
     "test_speech_tool_coexistence",
@@ -84,8 +94,169 @@
     "test_terminal_answer_selection",
     "test_text_memory",
     "test_thinking",
+    "test_tool_observations",
+    "test_unified_inspect",
     "test_video_sampling",
     "test_wearable",
     "test_window_memory"
+  ],
+  "source_mixed_suite_snapshot_date": "2026-10-27 (historical baseline only)",
+  "pre_migration_export_check": {
+    "date": "2026-11-03",
+    "run": 413,
+    "failures": 16,
+    "errors": 15,
+    "skipped": 10,
+    "diagnosis": "18 retired contract assertions and 13 optional IPI tests missing explicit resource guards. This was the retained/exported suite, not a fresh discovery of all development-source tests."
+  },
+  "retired_assertions": [
+    {
+      "test": "streaming_agent.tests.test_independent_actions.IndependentActionsTests.test_complete_wire_response_preserves_reply_when_record_schema_keeps_failing",
+      "reason": "Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.",
+      "replacement_modules": [
+        "test_separate_memory",
+        "test_direct_task_replies",
+        "test_activity_id_patches"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_independent_actions.IndependentActionsTests.test_invalid_task_still_rejects_every_action",
+      "reason": "Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.",
+      "replacement_modules": [
+        "test_separate_memory",
+        "test_direct_task_replies",
+        "test_activity_id_patches"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_independent_actions.IndependentActionsTests.test_partial_actions_checkpoint_does_not_repeat_reply_after_continuation",
+      "reason": "Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.",
+      "replacement_modules": [
+        "test_separate_memory",
+        "test_direct_task_replies",
+        "test_activity_id_patches"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_independent_actions.IndependentActionsTests.test_semantic_record_failure_preserves_answer_but_not_bad_entity",
+      "reason": "Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.",
+      "replacement_modules": [
+        "test_separate_memory",
+        "test_direct_task_replies",
+        "test_activity_id_patches"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_independent_actions.IndependentActionsTests.test_task_authorization_still_checked_after_record_is_isolated",
+      "reason": "Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.",
+      "replacement_modules": [
+        "test_separate_memory",
+        "test_direct_task_replies",
+        "test_activity_id_patches"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_independent_actions.IndependentActionsTests.test_valid_read_request_survives_bad_record_and_result_can_finish_task",
+      "reason": "Retired combined foreground/memory transaction or user-only task authorization; v30 uses an independent writer and autonomous tasks.",
+      "replacement_modules": [
+        "test_separate_memory",
+        "test_direct_task_replies",
+        "test_activity_id_patches"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_independent_actions.ReceivedToolResultTests.test_result_paging_can_accompany_termination_and_returns_after_delivery",
+      "reason": "Retired exact foreground scheduling assertion; v30 treats result paging and task completion independently and may process new results before delivery.",
+      "replacement_modules": [
+        "test_task_tool_independence",
+        "test_direct_task_replies",
+        "test_tool_observations"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_independent_actions.ReceivedToolResultTests.test_unreceived_backend_completion_does_not_block_termination",
+      "reason": "Retired exact foreground scheduling assertion; v30 treats result paging and task completion independently and may process new results before delivery.",
+      "replacement_modules": [
+        "test_task_tool_independence",
+        "test_direct_task_replies",
+        "test_tool_observations"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_protocol8.ExecutionTests.test_ambiguous_multi_task_reply_requires_focus",
+      "reason": "Retired mandatory-focus rule; v30 allows standalone speech when task scope is ambiguous.",
+      "replacement_modules": [
+        "test_direct_task_replies"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_protocol8.ExecutionTests.test_failed_tool_arguments_explicitly_defer_silent_termination",
+      "reason": "Retired tool-failure veto on silent termination; current task lifecycle is independent of tool success.",
+      "replacement_modules": [
+        "test_task_tool_independence"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_protocol8.ExecutionTests.test_question_trigger_reuses_automatic_event_without_retry",
+      "reason": "Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.",
+      "replacement_modules": [
+        "test_direct_task_replies"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_protocol8.ExecutionTests.test_update_then_trigger_uses_internal_current_revision",
+      "reason": "Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.",
+      "replacement_modules": [
+        "test_direct_task_replies"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_representative_memory.RepresentativeMemoryTests.test_live_contract_requires_explicit_representative_selection",
+      "reason": "Retired requirement for writing instructions in the ordinary prompt; only the independent writer exposes that contract.",
+      "replacement_modules": [
+        "test_session_prompts",
+        "test_separate_memory",
+        "test_activity_id_patches"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_representative_memory.RepresentativeRuntimeTests.test_same_turn_retirement_does_not_hide_images_from_the_next_tool_result",
+      "reason": "Retired combined writer/ordinary call order and an ID-free activity patch; v30 separates the writer and requires activity IDs.",
+      "replacement_modules": [
+        "test_activity_id_patches",
+        "test_separate_memory",
+        "test_activity_inspect_images"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_speech_text_only.SpeechLifecycleTests.test_interim_text_tools_and_delivery_then_answer",
+      "reason": "Retired global block on foreground reasoning while speech awaits delivery; v30 can handle new results while a reply is queued.",
+      "replacement_modules": [
+        "test_direct_task_replies",
+        "test_tool_observations",
+        "test_task_tool_independence"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_video_sampling.SamplingTests.test_proactive_earlier_speech_is_not_lost_when_interval_ends_silent",
+      "reason": "Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.",
+      "replacement_modules": [
+        "test_direct_task_replies"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_protocol8.ExecutionTests.test_tools_then_silent_watch_can_advance_cutoff",
+      "reason": "Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.",
+      "replacement_modules": [
+        "test_direct_task_replies"
+      ]
+    },
+    {
+      "test": "streaming_agent.tests.test_speech_text_only.SpeechLifecycleTests.test_guidance_keeps_event_during_work_and_rearms_after_delivery",
+      "reason": "Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.",
+      "replacement_modules": [
+        "test_direct_task_replies"
+      ]
+    }
   ]
 }

@@ -9,12 +9,11 @@ MEMORY_TOOLS = frozenset(
         "keyframe_write",
         "memory_retrieve",
         "memory_inspect",
-        "memory_expand",
         "memory_index",
         "memory_browse",
     }
 )
-MEMORY_READ_TOOLS = frozenset({"memory_retrieve", "memory_inspect", "memory_expand", "memory_browse"})
+MEMORY_READ_TOOLS = frozenset({"memory_retrieve", "memory_inspect", "memory_browse"})
 
 
 def arguments(id_schema, frame_id_schema):
@@ -187,9 +186,13 @@ def arguments(id_schema, frame_id_schema):
 
 
 def memory_ids(value):
-    """IDs returned by successful memory tools, never guessed by the model."""
+    """Collect returned record IDs, including model-chosen activity names."""
     ids = set()
     if isinstance(value, dict):
+        if isinstance(value.get('id'), str) and (
+            value.get('kind') == 'activity' or isinstance(value.get('activity'), str)
+        ):
+            ids.add(value['id'])
         for key, item in value.items():
             if key in {
                 "entity_id",
@@ -205,6 +208,7 @@ def memory_ids(value):
                 "action_id",
                 "observation_id",
                 "interaction_id",
+                "active_id",
             } and isinstance(item, str):
                 ids.add(item)
             elif (
@@ -224,6 +228,8 @@ def memory_ids(value):
                 )
             ):
                 ids.add(item)
+            elif key == 'activity' and isinstance(item, dict) and isinstance(item.get('id'), str):
+                ids.add(item['id'])
             elif key in {"entry_ids", "object_ids", "place_ids", "entity_ids", "interaction_ids"} and isinstance(
                 item, list
             ):

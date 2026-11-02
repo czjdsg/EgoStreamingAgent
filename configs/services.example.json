@@ -24,7 +24,8 @@
     "real_time_enabled": false,
     "real_time_injection": false,
     "real_time_timezone": "Asia/Shanghai",
-    "memory_on_rotation": true
+    "memory_on_rotation": true,
+    "worker_timeout": 2430
   },
   "sampling": {
     "fps": 1.0
@@ -48,7 +49,25 @@
     "max_tokens": 512
   },
   "background": {
-    "base_url": "http://127.0.0.1:8069",
-    "timeout": 300
+    "backend": "pi",
+    "base_url": "http://127.0.0.1:8000/v1",
+    "model": "your-background-model",
+    "node_binary": "node",
+    "timeout": 2400,
+    "context_window": 131072,
+    "max_tokens": 8192,
+    "temperature": 1,
+    "thinking_level": "off",
+    "input": [
+      "text",
+      "image"
+    ],
+    "image_transport": "base64",
+    "tools": [
+      "read",
+      "bash",
+      "edit",
+      "write"
+    ]
   }
 }

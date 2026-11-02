@@ -24,11 +24,50 @@
     "real_time_enabled": false,
     "real_time_injection": false,
     "real_time_timezone": "Asia/Shanghai",
-    "memory_on_rotation": true
+    "memory_on_rotation": true,
+    "worker_timeout": 2430
   },
   "sampling": {
     "fps": 1.0
   },
   "max_sessions": 8,
-  "retrieval_k": 8
+  "retrieval_k": 8,
+  "embedding": {
+    "base_url": "http://127.0.0.1:8067/v1",
+    "model": "your-text-embedding-model",
+    "transport_attempts": 3
+  },
+  "transcription": {
+    "base_url": "http://127.0.0.1:8068/v1",
+    "model": "your-asr-model",
+    "timeout": 30,
+    "chunk_seconds": 1,
+    "segment_seconds": 10,
+    "max_queue": 32,
+    "max_attempts": 2,
+    "concurrency": 4,
+    "max_tokens": 512
+  },
+  "background": {
+    "backend": "pi",
+    "base_url": "http://127.0.0.1:8000/v1",
+    "model": "your-background-model",
+    "node_binary": "node",
+    "timeout": 2400,
+    "context_window": 131072,
+    "max_tokens": 8192,
+    "temperature": 1,
+    "thinking_level": "off",
+    "input": [
+      "text",
+      "image"
+    ],
+    "image_transport": "base64",
+    "tools": [
+      "read",
+      "bash",
+      "edit",
+      "write"
+    ]
+  }
 }

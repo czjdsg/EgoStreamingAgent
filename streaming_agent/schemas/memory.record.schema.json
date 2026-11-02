@@ -1,6 +1,19 @@
 {
   "type": "object",
   "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+      "description": "Activity ID chosen by the model, such as a1. Reuse it to edit the same entry; choose a new unique ID for a new occurrence."
+    },
+    "activity": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "First-person activity description. Omit to keep it; editing it never allocates a new activity ID."
+    },
     "place": {
       "anyOf": [
         {
@@ -14,11 +27,11 @@
       ],
       "description": "Current observed location. Null when the location is genuinely unknown; omit to retain it."
     },
-    "activity": {
+    "from_frame": {
       "type": "string",
       "minLength": 1,
       "pattern": "\\S",
-      "description": "Short first-person meaningful goal, beginning with I or 我. Keep the exact current label while the same goal continues; do not rename it for a new substep, carried object or context window."
+      "description": "First observed original of a NEW activity. Omit for the review first frame. Existing IDs keep their timeline and must omit this field."
     },
     "interactions": {
       "type": "array",
@@ -75,25 +88,33 @@
         "additionalProperties": false
       },
       "description": "Important entity and one actually observed evidence frame. No image data or box; harness already archives every original."
-    },
-    "refine_activity": {
-      "type": "boolean",
-      "const": true,
-      "description": "Correct the description of the SAME ongoing activity, preserving its ID. Real changes use an ordinary activity update."
-    },
-    "through_frame": {
-      "type": "string",
-      "minLength": 1,
-      "pattern": "\\S",
-      "description": "Activity boundary for a NON-FINAL segment. The last activity always stays active and is extended through the review end, whether this field is supplied or omitted."
     }
   },
-  "required": [],
+  "required": [
+    "id"
+  ],
   "additionalProperties": false,
   "minProperties": 1,
-  "dependentRequired": {
-    "refine_activity": [
-      "activity"
-    ]
-  }
+  "anyOf": [
+    {
+      "required": [
+        "activity"
+      ]
+    },
+    {
+      "required": [
+        "place"
+      ]
+    },
+    {
+      "required": [
+        "interactions"
+      ]
+    },
+    {
+      "required": [
+        "entities"
+      ]
+    }
+  ]
 }

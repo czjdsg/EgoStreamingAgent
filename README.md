@@ -2,7 +2,7 @@
 
 面向第一人称视频的单前台 JSON ReAct harness。视频、任务、工具、记忆和交付状态由运行时维护；一个可替换的视觉语言模型负责回复与动作选择。
 
-这是 **2026-10-27 当前实现的迁移快照**：协议 `25`，prompt/runtime revision 为 `independent-task-tools-20261027`。仓库包含当前源码、配置模板、回归测试、迁移说明和数据集目录；实验轨迹、模型权重、原始数据、个人配置及凭据均不随仓库传输。当前代码仍需的内部兼容辅助模块保留，不含历史运行中的源码副本。
+这是 **2026-11-03 当前实现的迁移快照**，包版本 `2026.11.3`：协议 `30`，prompt/runtime revision 为 `autonomous-tasks-20261103`。委托后台现使用官方 **Pi coding-agent SDK 1.5.0**。仓库包含当前源码、配置模板、回归测试、迁移说明和数据集目录；运行数据与个人凭据单独管理。
 
 ```mermaid
 flowchart LR
@@ -10,19 +10,23 @@ flowchart LR
     B --> C[唯一前台 VLM / JSON]
     C --> D[发言与实际交付]
     C --> E[任务操作与工具执行]
-    C --> F[窗口末活动记忆]
+    A --> F[窗口末独立记忆调用]
     E --> B
-    F --> G[文字检索 / 原图 inspect 与 expand]
+    E --> P[可选 Pi 委托 Agent]
+    P --> B
+    F --> G[文字检索 / 原图 inspect]
     G --> B
 ```
 
 ## 当前行为
 
 - 输入按视频时间保持因果顺序；普通轮只追加历史。图像预算默认为128，新增批次与完整可见上下文是不同概念。
-- 窗口交接轮由同一次前台调用写 `place / activity / interactions / entities`；普通轮不写非空 `memory`。
+- 完整窗口由独立记忆调用只输出 `memory`。模型选择活动 `id`，对既有条目按 ID 增量修改描述、地点或追加事实；新活动可用 `from_frame` 指定起点。普通前台轮不写记忆。
 - 活动与交互使用第一人称。交互引用0–3张已观察原图；每张原始采样帧自动存档，代表帧不决定是否保存图像。
-- `memory_retrieve` 使用时间与固定语义字段；`memory_inspect / memory_expand` 取回原图，`image_crop` 查看当前已可见图的细节。
+- `memory_retrieve` 使用时间与固定语义字段；按交互/实体查询只返回匹配的子项。`memory_inspect` 可查看活动原图、交互代表帧及邻近上下文、实体视图；`image_crop` 查看已可见图的细节。
 - 模型在 `tasks.add` 中声明唯一 `task_id`。正式单题答案取 `terminate` 同轮且实际交付的 `speech`；任务结束与工具进度独立。
+- 模型可按用户目标自主创建和调整任务，也可直接发言。持续指导和监测直接使用 speech/tools；当前协议已移除 `trigger/rearm`。
+- `delegate` 通过 Pi 的 read/bash/edit/write 工具循环完成后台工作，异步回传结果；支持独立工作目录、轨迹、图片证据和取消回收。
 - 可选 embedding、ASR、后台委派和画像存储。没有embedding时，当前活动检索使用词项匹配；配置embedding后才使用对应字段向量。
 - 模型通过完整JSON请求循环交互；音频输入经外部ASR进入文本证据。原生语音codec、TTS及单次生成内持续接收新帧属于所接模型/服务的独立能力。
 
@@ -58,7 +62,15 @@ cp configs/minimal.example.json configs/local.json
 
 修改 `foreground.base_url` 和 `foreground.model`，指向支持图像输入与JSON输出的OpenAI兼容服务。若服务要求认证，在对应配置中增加 `"api_key_env": "EGO_VLM_API_KEY"`，然后在shell导出该变量。运行时不会自动读取 `.env`。
 
-最小配置仅需前台服务，使用base64图片；不要求后台、ASR、embedding或图片隧道。全部可选服务的结构见 [configs/services.example.json](configs/services.example.json)，只添加已部署的组件。后台委派使用 `/v1/solve`，并非普通 `/chat/completions`，见架构文档。
+最小配置仅需前台服务，使用base64图片。全部可选服务的结构见 [configs/services.example.json](configs/services.example.json)，只添加已部署的组件。
+
+启用 Pi 委托需 **Node.js >=22.19**，在仓库根目录安装锁定依赖：
+
+```bash
+npm ci --prefix streaming_agent/pi_backend --ignore-scripts --no-audit --no-fund
+```
+
+将 services 模板的 `background` 块加入本地配置，填写支持流式 Chat Completions 和工具调用的 `base_url`、`model`。认证可添加 `api_key_env` 或 `api_key_file`。默认使用 PATH 中的 `node` 和包内安装的 SDK；其他位置用 `node_binary`、`pi_package_dir` 指定。配置及证据流程见 [Pi 说明](streaming_agent/pi_backend/README.md)。
 
 ## 3. 启动 HTTP harness
 

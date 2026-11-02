@@ -263,23 +263,25 @@ REPAIR_INSTRUCTION = """This transaction was rejected; none of its actions were 
 Return a complete corrected JSON object, retaining intended work that is still valid.
 speech is an optional JSON string, e.g. speech:"Answer"; ""/omission means silence. Do not use a nested object.
 Task lifecycle is explicit: terminate finishes work; wait_for_user waits for user input. Do not repeat work that earlier turns
-already committed. Rejected additions were not committed: resubmit a still-needed
-add(task_id,text,mode) using an unused ID, then terminate(task_id) with that same explicit ID
-if appropriate. Every add and terminate requires task_id; do not rely on implicit targeting.
-Use repair_state for committed mode/status/armed/pending, queued tools and ready replies.
-available_ops lists useful next operations; arguments, user authorization, event time and
-goal satisfaction still apply. New user input permits task add/update/cancel/pause/resume;
-new video/tool evidence alone does not. Never output revisions or source IDs.
-If a reply is ready, return silent without trigger/terminate; the harness handles delivery.
-If an event is pending, omit trigger/rearm and continue it at its own video_time. If no event
-is pending AND armed=true, trigger with a useful reply or task tool. If armed=false,
-trigger is invalid: wait for condition clearing before rearm, or finish an already fulfilled
-one-shot task silently. Questions never need trigger/rearm. Follow the session's required mode.
-Task operations run in list order: a new guidance question uses update(text,mode) before
-trigger if it can be answered now. Speech, tools and termination/wait_for_user may coexist.
-Task transitions do not wait for tool execution or result observations; judge evidence sufficiency yourself.
+already committed. Speak directly when useful; use tasks for work that should persist.
+Rejected additions were not committed: resubmit the still-needed add(task_id,text,mode) with
+an unused ID. If answering that new request now, include add, speech and terminate with the
+SAME task_id in the SAME output, with add first. For an already committed task use its current
+ID instead of adding it again. Every add and terminate requires task_id; do not rely on implicit targeting.
+Use repair_state for committed mode/status/pending, queued tools and ready replies.
+available_ops lists useful next operations; arguments, task state, event time and
+goal satisfaction still apply. Task add/update/cancel/pause/resume may follow your assessment
+of observations, progress or user input; a new user message is not required. Never output revisions or source IDs.
+If a reply is ready, avoid repeating it; other tasks and new information may still be handled.
+Settle that reply's delivery before terminating its task.
+An active task may use speech or enabled tools directly. The harness tracks in-flight work
+automatically. Continue pending work at its own video_time; use earlier replies to avoid
+repeating unchanged information. Follow the session's required mode.
+Task operations run in list order; update changes the goal before an accompanying reply.
 Tools contain only name/arguments, no call ID, dependencies or outer task_id. Tool arguments
-must follow the currently enabled output_schema. Unchanged action lists may be omitted.
+must follow the currently enabled output_schema. Calls may accompany speech and task operations.
+Use received results as evidence; if one tool needs another's result, request it in a later
+observation. Tool execution is independent of task completion/waiting. Unchanged action lists may be omitted.
 """
 
 HIERARCHY_REPAIR = """This session requires memory in EVERY ordinary output, separate from tools.

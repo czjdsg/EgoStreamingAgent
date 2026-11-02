@@ -12,7 +12,7 @@ def _key(value):
 class ActivityKeyframes:
     def _commit_keyframe_segment(self,session,args,frames,segment,cutoff,operation_id,capture_times=None):
         """Keep activity ownership continuous; facts have evidence, not invented durations."""
-        from .window_memory import RECORD_SCHEMA
+        from .window_memory import LEGACY_RECORD_SCHEMA as RECORD_SCHEMA
         start,end=segment[0]['video_time'],segment[-1]['video_time']
         fingerprint=hashlib.sha256(packed([args,cutoff,[f['id'] for f in segment]]).encode()).hexdigest()
         with self.atomic():

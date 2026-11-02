@@ -27,18 +27,18 @@ class KeyframeContractTests(unittest.TestCase):
         self.assertEqual(set(shape['properties']),{'text','representative_frame_ids'})
         self.assertEqual(set(shape['required']),{'text','representative_frame_ids'})
         self.assertNotIn('end_activity',RECORD_SCHEMA['properties'])
-        validate({'memory':[{'place':'kitchen','activity':'I cook','interactions':[fact()]}]},
+        validate({'memory':[{'id':'activity_1','place':'kitchen','activity':'I cook','interactions':[fact()]}]},
             activity_memory=True,window_memory=True,require_memory=True)
         for item in [{'text':'I cook'},fact(reps=('f0','f1','f2','f3')),fact(reps=('f0','f0'))]:
             with self.subTest(item=item),self.assertRaises(ContractError):
-                validate({'memory':[{'interactions':[item]}]},activity_memory=True,window_memory=True,require_memory=True)
+                validate({'memory':[{'id':'activity_1','interactions':[item]}]},activity_memory=True,window_memory=True,require_memory=True)
 
     def test_deprecated_fields_are_not_guessed_or_taught_back_to_the_model(self):
-        value={'memory':[{'end_activity':True,'interactions':[
+        value={'memory':[{'id':'activity_1','end_activity':True,'interactions':[
             {**fact(),'from_frame':'f0','through_frame':'f1','ongoing':False}]}]}
         original=copy.deepcopy(value)
         parsed=validate(value,activity_memory=True,window_memory=True,require_memory=True)
-        self.assertEqual(parsed['memory'],[{'interactions':[fact()]}])
+        self.assertEqual(parsed['memory'],[{'id':'activity_1','interactions':[fact()]}])
         self.assertEqual(value,original)
         _,schema=model_contract({'features':{'hierarchical_memory':True,'activity_memory':True,'window_memory':True}})
         self.assertNotIn('memory',schema['properties'])
@@ -134,18 +134,21 @@ class KeyframeRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 hierarchical_memory_enabled=True,structured_handoff_enabled=True,profile_memory_enabled=False)
             workers=Workers({'runtime':vars(config)},Path(tmp)/'memory')
             def respond(data,n):
-                if n==2:return {'memory':[{'place':'kitchen','activity':'I prepare tea','through_frame':'f1','interactions':[fact()]}]}
-                if n==4:return {'memory':[{'interactions':[fact('I pour water',('f3',))]}]}
+                if data.get('memory_update') and n==2:return {'memory':[{'id':'activity_1','place':'kitchen','activity':'I prepare tea','interactions':[fact()]}]}
+                if data.get('memory_update') and n==4:return {'memory':[{'id':'activity_1','interactions':[fact('I pour water',('f3',))]}]}
                 return {}
             model=Model(respond);session=Session('s',model,workers,Path(tmp)/'trace',config)
             try:
                 for t in range(4):await session.submit(frame=frame(t));await session.wait_idle()
                 self.assertEqual(session.last_decision['status'],'ok',session.last_decision)
                 self.assertEqual(len(model.calls),4)
-                latest=json.loads(model.calls[-1][-1]['content'][0]['text'])
-                self.assertEqual(latest['memory_state']['activity']['id'],'activity_1')
-                self.assertIn('last_interaction',latest['memory_state']['activity'])
-                self.assertNotIn('interaction',latest['memory_state']['activity'])
+                self.assertEqual(len(model.memory_calls),2)
+                latest=json.loads(model.memory_calls[-1][-1]['content'][0]['text'])
+                self.assertEqual(latest['memory_state']['active_id'],'activity_1')
+                current=latest['memory_state']['activities'][0]
+                self.assertEqual(current['id'],'activity_1')
+                self.assertEqual(len(current['interactions']),1)
+                self.assertNotIn('interaction',current)
                 graph=workers.memory._snapshot('s',3)
                 self.assertEqual(graph['nodes']['activity_1']['time_range'],[0,3])
                 self.assertEqual(len(graph['nodes']['activity_1']['children']),2)

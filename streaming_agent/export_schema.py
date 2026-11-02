@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from .window_memory import RECORD_SCHEMA, review_schema
+from .window_memory import RECORD_SCHEMA, writer_contract
 
 from .agent_protocol import (
     COMPACT_SCHEMA,
@@ -26,7 +26,6 @@ def main():
                 "memory_retrieve",
                 "memory_browse",
                 "memory_inspect",
-                "memory_expand",
                 "image_crop",
                 "read_result",
                 "delegate",
@@ -36,7 +35,7 @@ def main():
     )[1]
     documents = {
         "foreground.schema.json": current,
-        "foreground.memory-update.schema.json": review_schema(current),
+        "foreground.memory-update.schema.json": writer_contract()[1],
         "tasks.schema.json": current["properties"]["tasks"]["items"],
         "foreground.legacy.schema.json": OUTPUT_SCHEMA,
         "compact.schema.json": COMPACT_SCHEMA,
@@ -56,6 +55,7 @@ def main():
         )
     (directory / "memory_record.arguments.schema.json").unlink(missing_ok=True)
     (directory / 'keyframe_write.arguments.schema.json').unlink(missing_ok=True)
+    (directory / 'memory_expand.arguments.schema.json').unlink(missing_ok=True)
     print(f"Exported {len(documents)} runtime schemas to {directory}")
 
 

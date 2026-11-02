@@ -1,4 +1,5 @@
 """Shared fixtures retained without superseded-protocol test classes."""
+from __future__ import annotations
 
 import asyncio
 import copy
@@ -77,9 +78,10 @@ def latest_data(messages):
 
 
 class Model:
-    def __init__(self, callback=None):
+    def __init__(self, callback=None, *, memory_callback=None):
         self.callback = callback or (lambda data, n: output())
-        self.calls, self.compacts = [], []
+        self.memory_callback = memory_callback
+        self.calls, self.compacts, self.memory_calls = [], [], []
 
     async def act(self, messages):
         self.calls.append(copy.deepcopy(messages))
@@ -87,6 +89,24 @@ class Model:
         if asyncio.iscoroutine(result):
             result = await result
         return result
+
+    async def memorize(self, messages):
+        self.memory_calls.append(copy.deepcopy(messages))
+        data = latest_data(messages)
+        callback = self.memory_callback or self.callback
+        result = callback(data, len(self.memory_calls) if self.memory_callback else len(self.calls))
+        if asyncio.iscoroutine(result):
+            result = await result
+        if self.memory_callback:
+            return result
+        # Existing scripted callbacks share visual-record fixtures; the two
+        # model roles still return separate action and record envelopes.
+        records = result.get('memory') if isinstance(result, dict) else None
+        if records is None:
+            state = data.get('memory_state') or {}
+            records = [] if state.get('active_id') or state.get('activity') else [
+                {'id': 'activity_1', 'place': None, 'activity': 'I observe the current scene'}]
+        return {'memory': records}
 
     async def compact(self, messages):
         self.compacts.append(copy.deepcopy(messages))

@@ -87,7 +87,8 @@ class ExplicitIDRuntimeTests(unittest.IsolatedAsyncioTestCase):
         await s.submit(text='First and second questions',frame=frame(0))
         self.assertEqual(s.last_decision['status'],'ok',s.last_decision)
         self.assertEqual(s.jobs['reply_1']['task_revisions'],{'task_b':1})
-        self.assertEqual(len(s.foreground.calls),1)
+        # The other question can continue while this reply awaits delivery.
+        self.assertGreaterEqual(len(s.foreground.calls),1)
         await s.acknowledge('reply_1')
         self.assertEqual(s.instructions['task_b']['status'],'completed')
         self.assertEqual(s.instructions['task_a']['status'],'active')

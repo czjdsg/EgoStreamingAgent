@@ -36,7 +36,7 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
         path=self.root/str(len(self.resources));w=Workers({'runtime':vars(cfg)},path/'memory')
         def respond(d,n):
             if callback:return callback(d,n)
-            return {'memory':[{'place':'room','activity':'I sort objects'}] if not (d.get('memory_state') or {}).get('activity') else []} if d.get('memory_update') else {}
+            return {'memory':[{'id':'activity_1','place':'room','activity':'I sort objects'}] if not (d.get('memory_state') or {}).get('active_id') else []} if d.get('memory_update') else {}
         m=client or Model(respond);s=Session('s',m,w,path/'trace',cfg)
         self.resources.append((s,w,m));return s,w,m
 
@@ -58,7 +58,9 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('memory',json.loads(call[-1]['content'][0]['text']))
             await self.feed(s,127 if batch==1 else 120,128,batch)
             self.assertEqual(len(m.calls),128//batch)
-            self.assertEqual(observation(m.calls[-1])['memory_update'],{'from_frame':'f0','through_frame':'f127'})
+            self.assertEqual(len(m.memory_calls), 1)
+            self.assertEqual(observation(m.memory_calls[-1])['memory_update'],{'from_frame':'f0','through_frame':'f127'})
+            self.assertFalse(observation(m.calls[-1]).get('memory_update'))
             self.assertFalse(s.prompt.turns);self.assertFalse(s.memory_schedule.pending)
             a=next(n for n in w.memory._snapshot('s',127)['nodes'].values() if n['kind']=='activity')
             self.assertEqual(a['time_range'],[0,127]);self.assertEqual(len(a['frame_ids']),128)
@@ -67,12 +69,14 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('memory_tree',d);self.assertEqual(len(m.calls[-1]),2)
             self.assertEqual(w.memory._snapshot('s',135)['nodes'][a['id']]['time_range'],[0,127])
 
-    async def test_final_partial_window_and_no_implicit_close_inference(self):
+    async def test_final_partial_window_does_not_trigger_record_writing(self):
         s,w,m=self.make(batch=1)
         await self.feed(s,0,3,final=True)
-        self.assertEqual(len(m.calls),3);self.assertFalse(s.prompt.turns)
-        self.assertIn('memory_state',observation(m.calls[-1]))
-        self.assertEqual(len(w.memory._snapshot('s',2)['_frame_times']),3)
+        self.assertEqual(len(m.calls),3);self.assertTrue(s.prompt.turns)
+        self.assertNotIn('memory_state',observation(m.calls[-1]))
+        self.assertEqual(len(m.memory_calls), 0)
+        self.assertEqual(set(s.memory_schedule.pending), {'f0', 'f1', 'f2'})
+        self.assertEqual(w.memory._snapshot('s',2)['nodes'], {})
         await s.close();self.assertEqual(len(m.calls),3)
 
     async def test_pending_window_and_reviewed_database_restore_together(self):
@@ -89,10 +93,10 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(store.memory._snapshot('s',3)['_frame_times']),4)
 
     async def test_exhausted_boundary_error_is_explicit_and_next_window_continues(self):
-        s,w,m=self.make(budget=2,callback=lambda d,n:{'memory':[{'place':'room','activity':'I read','entities':[{'name':'cup','frame_id':'invented'}]}]} if d.get('memory_update') else {})
+        s,w,m=self.make(budget=2,callback=lambda d,n:{'memory':[{'id':'activity_1','place':'room','activity':'I read','entities':[{'name':'cup','frame_id':'invented'}]}]} if d.get('memory_update') else {})
         await s.submit(frame=frame(0));await s.wait_idle()
         await s.submit(frame=frame(1));await s.wait_idle()
-        self.assertEqual(s.last_decision['status'],'skipped')
+        self.assertEqual(s.last_decision['status'],'ok')
         self.assertFalse(s.memory_schedule.pending);self.assertFalse(s.prompt.turns)
         self.assertEqual(w.memory._snapshot('s',1)['nodes'],{})
         self.assertTrue(any(e['event']=='memory_window_failed' for e in s.trace.events))
@@ -126,15 +130,15 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_window_collections_follow_published_schema_through_actual_commit(self):
         s,w,m=self.make(budget=32)
         frames=[frame(t).to_dict() for t in range(16)]
-        patch={'place':'room','activity':'I sort the scripted objects',
-            'interactions':[{'text':f'SCRIPTED interaction {t}','from_frame':f'f{t}',
-                'through_frame':f'f{t}','representative_frame_ids':[f'f{t}'],'ongoing':False} for t in range(10)],
+        patch={'id':'activity_1','place':'room','activity':'I sort the scripted objects',
+            'interactions':[{'text':f'SCRIPTED interaction {t}',
+                'representative_frame_ids':[f'f{t}']} for t in range(10)],
             'entities':[{'name':f'SCRIPTED object {t}','frame_id':f'f{t}'} for t in range(13)]}
         validate({'memory':[patch]},window_memory=True,activity_memory=True,require_memory=True)
         # Both the partition validator and the nested storage call used to
         # silently reapply the older per-round8/12 limits.
-        w.memory.window_segments('s',[patch],frames,frames,15)
-        w.memory.commit_window('s',[patch],frames,frames,15,'large-window')
+        w.memory.activity_patch_plan('s',[patch],frames,15)
+        w.memory.commit_activity_patches('s',[patch],frames,frames,15,'large-window')
         graph=w.memory._snapshot('s',15)
         activity=next(n for n in graph['nodes'].values() if n['kind']=='activity')
         self.assertEqual(len(activity['children']),10)
@@ -166,7 +170,7 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejected_ordinary_turn_preserves_frames_for_boundary_review(self):
         def callback(d,n):
             if n<=2:return {'memory':[{'activity':'I invent an event'}]}
-            return {'memory':[{'place':'room','activity':'I read'}]} if d.get('memory_update') else {}
+            return {'memory':[{'id':'activity_1','place':'room','activity':'I read'}]} if d.get('memory_update') else {}
         s,w,m=self.make(budget=2,callback=callback)
         await s.submit(frame=frame(0));await s.wait_idle()
         self.assertEqual(s.last_decision['status'],'skipped')
@@ -179,17 +183,20 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
         def handler(request):
             body=json.loads(request.content);calls.append(body)
             data=json.loads(next(m for m in reversed(body['messages']) if m['role']=='user')['content'][0]['text'])
-            value={'memory':[{'place':'room','activity':'I read'}]} if data.get('memory_update') else {'memory':[]}
+            value={'memory':[{'id':'activity_1','place':'room','activity':'I read'}]} if data.get('memory_update') else {'memory':[]}
             return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(value)},'finish_reason':'stop'}]})
         client=ForegroundClient({'base_url':'http://model.test/v1','model':'test','image_transport':'base64'})
         await client.chat.http.client.aclose();client.chat.http.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
         s,w,m=self.make(budget=4,client=client)
         await self.feed(s,0,4)
-        self.assertEqual(len(calls),4)
-        self.assertTrue(all(c['messages'][0]==calls[0]['messages'][0] for c in calls))
-        for a,b in zip(calls,calls[1:]):
+        normal=[c for c in calls if 'Memory output_schema:' not in c['messages'][0]['content']]
+        writers=[c for c in calls if 'Memory output_schema:' in c['messages'][0]['content']]
+        self.assertEqual(len(normal),4); self.assertEqual(len(writers),1)
+        self.assertTrue(all(c['messages'][0]==normal[0]['messages'][0] for c in normal))
+        self.assertNotEqual(writers[0]['messages'][0],normal[0]['messages'][0])
+        for a,b in zip(normal,normal[1:]):
             self.assertEqual(b['messages'][:len(a['messages'])],a['messages'])
-        self.assertEqual(s.model_calls,{'foreground':4,'compaction':0})
+        self.assertEqual(s.model_calls,{'foreground':4,'compaction':0,'memory':1})
         self.assertEqual(len([e for e in s.trace.events if e['event']=='memory_turn_committed']),1)
 
     async def test_ordinary_tool_result_does_not_repeat_active_state(self):

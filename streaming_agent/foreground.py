@@ -1,4 +1,4 @@
-"""One OpenAI-compatible multimodal endpoint owns reasoning, replies and actions."""
+"""One endpoint with separate foreground-action and activity-record prompts."""
 
 import asyncio
 import copy
@@ -16,8 +16,8 @@ from .agent_protocol import (
     validate,
 )
 from .clients import ChatClient
-from .window_memory import requested as memory_requested
-from .window_memory import review_schema
+from .prompt_schema import pretty_schema, pretty_json_examples
+from .window_memory import validate_review, writer_contract
 from . import thinking
 
 
@@ -100,7 +100,7 @@ class ForegroundClient:
                 "Foreground output_format must be json_object or json_schema"
             )
 
-    async def _call(self, messages, *, compact=False):
+    async def _call(self, messages, *, compact=False, memory=False):
         settings = {}
         if (
             messages
@@ -110,26 +110,29 @@ class ForegroundClient:
             settings = json.loads(
                 messages[0]["content"].removeprefix("Session settings: ")
             )
-        prompt, normal_schema = model_contract(settings)
+        prompt, normal_schema = writer_contract() if memory else model_contract(settings)
         if self.thinking:
             prompt += "\n" + thinking.PROMPT
             normal_schema = thinking.output_schema(normal_schema)
-        window_review = not compact and settings.get('features',{}).get('window_memory',False) and memory_requested(messages)
-        schema = COMPACT_SCHEMA if compact else review_schema(normal_schema) if window_review else normal_schema
+        schema = COMPACT_SCHEMA if compact else normal_schema
         if compact and self.thinking:
             schema = thinking.output_schema(schema)
         # Stable system prefix and byte-identical historical messages on every normal turn.
         # A compatible serving engine may reuse its prefix KV cache; the HTTP client does
         # not pretend to hold a server-side KV handle.
         system = (
-            prompt
-            + "\nNormal output_schema: "
-            + json.dumps(normal_schema, sort_keys=True)
+            pretty_json_examples(prompt)
+            + ("\nMemory output_schema:\n" if memory else "\nNormal output_schema:\n")
+            + pretty_schema(normal_schema)
         )
-        if self.task_instructions:
+        if self.task_instructions and not memory:
             system += "\nSession task settings: " + self.task_instructions
         if messages and messages[0]["role"] == "system":
-            system += "\n" + messages[0]["content"]
+            session_text = messages[0]["content"]
+            # This carrier is harness configuration, consumed by model_contract.
+            # Send only the resulting capability-specific instructions/schema.
+            if not session_text.startswith('Session settings: '):
+                system += "\n" + session_text
             messages = messages[1:]
         wire_messages = [{"role": "system", "content": system}]
         for original in messages:
@@ -200,7 +203,7 @@ class ForegroundClient:
                     raise
                 delay = min(2 ** (attempt + 1), 30)
                 wire(
-                    "foreground_transport_retry",
+                    "memory_transport_retry" if memory else "foreground_transport_retry",
                     attempt=attempt + 1,
                     status_code=status,
                     error_type=type(exc).__name__,
@@ -215,10 +218,12 @@ class ForegroundClient:
             hint = (
                 "Return complete summary/continuation JSON, condensing repetition without losing the handoff."
                 if compact
+                else "Return complete memory JSON using the requested activity records, without user replies or task/tool actions."
+                if memory
                 else "Use at most 8 new tool calls. Do not enumerate old frames or repeat saved entries; preserve task declarations and return complete JSON."
             )
             raise ContractError(
-                "Foreground JSON was truncated",
+                "Memory JSON was truncated" if memory else "Foreground JSON was truncated",
                 text,
                 [
                     {
@@ -230,8 +235,8 @@ class ForegroundClient:
                 ],
             )
         if not isinstance(text, str):
-            raise ContractError("Foreground must return JSON text", text)
-        wire("foreground_usage", usage=response.get("usage", {}))
+            raise ContractError("Memory must return JSON text" if memory else "Foreground must return JSON text", text)
+        wire("memory_usage" if memory else "foreground_usage", usage=response.get("usage", {}))
         try:
             parsed = strict_loads(text)
             if self.thinking:
@@ -246,11 +251,11 @@ class ForegroundClient:
                 raise
             raise ContractError(f"Invalid JSON: {exc}", text) from exc
         try:
-            value = validate(
+            value = validate_review(action_value) if memory else validate(
                 action_value,
                 compact=compact,
                 defer_tool_arguments=not compact,
-                require_memory=(memory_requested(messages) if settings.get('features',{}).get('window_memory') else settings.get("features", {}).get(
+                require_memory=(False if settings.get('features',{}).get('window_memory') else settings.get("features", {}).get(
                     "hierarchical_memory", False
                 )),
                 window_memory=settings.get('features',{}).get('window_memory',False),
@@ -263,6 +268,9 @@ class ForegroundClient:
 
     async def act(self, messages):
         return await self._call(messages)
+
+    async def memorize(self, messages):
+        return await self._call(messages, memory=True)
 
     async def compact(self, messages):
         if (

@@ -75,11 +75,6 @@
               "required": [
                 "options"
               ]
-            },
-            "properties": {
-              "text": {
-                "maxLength": 4000
-              }
             }
           }
         }
@@ -181,11 +176,6 @@
               "required": [
                 "options"
               ]
-            },
-            "properties": {
-              "text": {
-                "maxLength": 4000
-              }
             }
           }
         }
@@ -199,8 +189,6 @@
             "cancel",
             "pause",
             "resume",
-            "trigger",
-            "rearm",
             "focus",
             "wait_for_user"
           ]

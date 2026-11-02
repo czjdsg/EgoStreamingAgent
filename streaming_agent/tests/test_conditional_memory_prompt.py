@@ -15,7 +15,7 @@ from streaming_agent.agent_protocol import model_contract, validate
 from streaming_agent.foreground import ForegroundClient, observation_message
 from streaming_agent.protocol_errors import repair_feedback
 from streaming_agent.runtime import Session
-from streaming_agent.window_memory import review_request, review_schema
+from streaming_agent.window_memory import review_request, review_schema, schema_extension
 from streaming_agent.workers import Workers
 from .fixtures_react import Model, frame
 
@@ -34,12 +34,14 @@ class ConditionalContractTests(unittest.TestCase):
         self.assertNotIn('Do not inventory',prompt)
         self.assertNotIn('Every non-final patch',prompt)
         names={v['properties']['name']['const'] for v in schema['properties']['tools']['items']['oneOf']}
-        self.assertTrue({'memory_retrieve','memory_inspect','memory_expand'}<=names)
+        self.assertTrue({'memory_retrieve','memory_inspect'}<=names)
+        self.assertNotIn('memory_expand',names)
         requested=review_request()
         self.assertIn('Do not inventory',requested['instruction'])
         extended=review_schema(schema)
         self.assertEqual(extended['required'],['memory'])
-        self.assertEqual(extended['properties']['memory'],requested['output_schema_extension']['properties']['memory'])
+        self.assertEqual(extended['properties']['memory'],schema_extension()['properties']['memory'])
+        self.assertNotIn('output_schema_extension',requested,'native schema is not repeated as model prompt text')
         self.assertNotIn('memory',schema['properties'],'review schema must not mutate the system contract')
 
     def test_current_task_policy_and_all_examples_use_the_live_contract(self):
@@ -64,9 +66,9 @@ class ConditionalContractTests(unittest.TestCase):
     def test_ordinary_repair_never_teaches_the_writing_schema(self):
         ordinary=repair_feedback(ValueError('bad task'),{},window_memory=True,memory_requested=False)
         self.assertIn('Omit memory entirely',ordinary['instruction'])
-        self.assertNotIn('Non-final segments',ordinary['instruction'])
+        self.assertNotIn('Every item requires id',ordinary['instruction'])
         review=repair_feedback(ValueError('bad segment'),{},window_memory=True,memory_requested=True)
-        self.assertIn('Non-final segments',review['instruction'])
+        self.assertIn('Every item requires id',review['instruction'])
 
     def test_multiple_new_tasks_cannot_silently_fall_back_to_an_old_input_focus(self):
         session=SimpleNamespace(instructions={'T1':{'id':'T1','status':'active','revision':1}},
@@ -96,13 +98,13 @@ class ConditionalRuntimeTests(unittest.IsolatedAsyncioTestCase):
         path=self.root/str(len(self.resources));w=Workers({'runtime':vars(cfg)},path/'evidence')
         s=Session('conditional',model,w,path/'trace',cfg);self.resources.append((s,w,model));return s
 
-    async def test_wire_schema_is_conditional_while_system_and_prefix_are_stable(self):
+    async def test_independent_memory_schema_leaves_normal_system_and_prefix_stable(self):
         for output_format in ('json_object','json_schema'):
             calls=[]
             def handler(request):
                 body=json.loads(request.content);calls.append(body)
                 d=json.loads(next(m for m in reversed(body['messages']) if m['role']=='user')['content'][0]['text'])
-                value={'memory':[{'place':'room','activity':'I read a book'}]} if d.get('memory_update') else {}
+                value={'memory':[{'id':'activity_1','place':'room','activity':'I read a book'}]} if d.get('memory_update') else {}
                 return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(value)},'finish_reason':'stop'}]})
             client=ForegroundClient({'base_url':'http://model.test/v1','model':'test','image_transport':'base64','output_format':output_format})
             await client.chat.http.client.aclose()
@@ -111,46 +113,60 @@ class ConditionalRuntimeTests(unittest.IsolatedAsyncioTestCase):
             for t in range(4):
                 await s.submit(frame=frame(t));await s.wait_idle()
                 self.assertEqual(s.last_decision['status'],'ok',s.last_decision)
-            self.assertEqual(len(calls),4)
-            system=calls[0]['messages'][0]
-            self.assertTrue(all(c['messages'][0]==system for c in calls))
+            normal=[c for c in calls if 'Memory output_schema:' not in c['messages'][0]['content']]
+            writers=[c for c in calls if 'Memory output_schema:' in c['messages'][0]['content']]
+            self.assertEqual(len(normal),4);self.assertEqual(len(writers),1)
+            system=normal[0]['messages'][0]
+            self.assertTrue(all(c['messages'][0]==system for c in normal))
+            self.assertNotEqual(writers[0]['messages'][0],system)
             self.assertNotIn('Do not inventory',system['content'])
-            normal=json.loads(system['content'].split('Normal output_schema: ',1)[1].split('\nSession settings: ',1)[0])
-            self.assertNotIn('memory',normal['properties'])
-            for a,b in zip(calls[:2],calls[1:3]):
+            schema_text=system['content'].split('Normal output_schema:',1)[1].split('\nSession settings: ',1)[0]
+            shown_schema=json.loads(schema_text)
+            self.assertIn('speech',shown_schema['properties'])
+            self.assertNotIn('memory',shown_schema['properties'])
+            self.assertIn('\n  "properties": {',schema_text)
+            for a,b in zip(normal[:2],normal[1:3]):
                 self.assertEqual(b['messages'][:len(a['messages'])],a['messages'])
-            for i,c in enumerate(calls):
+            for i,c in enumerate(normal):
                 d=json.loads(next(m for m in reversed(c['messages']) if m['role']=='user')['content'][0]['text'])
-                self.assertEqual('memory_request' in d,i==2)
+                self.assertNotIn('memory_request',d)
                 self.assertEqual('activities' in d,i==3)
                 if i==3:
                     self.assertEqual(d['activities'],[{'id':'activity_1','time_range':[0,2],
                         'place':'room','activity':'I read a book'}])
-                if i==2:
-                    self.assertIn('Do not inventory',d['memory_request']['instruction'])
-                    self.assertEqual(d['memory_request']['output_schema_extension']['required'],['memory'])
                 if output_format=='json_schema':
                     schema=c['response_format']['json_schema']['schema']
-                    self.assertEqual('memory' in schema['properties'],i==2)
-                    self.assertEqual('memory' in schema['required'],i==2)
-            self.assertEqual(len(calls[-1]['messages']),2,'new window starts from a fresh ordinary observation')
-            self.assertEqual(s.model_calls,{'foreground':4,'compaction':0})
+                    self.assertNotIn('memory',schema['properties'])
+                    self.assertNotIn('memory',schema['required'])
+            review=writers[0]
+            self.assertNotIn('Task mode selection',review['messages'][0]['content'])
+            d=json.loads(review['messages'][-1]['content'][0]['text'])
+            self.assertIn('Do not inventory',d['memory_request']['instruction'])
+            self.assertNotIn('output_schema_extension',d['memory_request'])
+            writer_text=review['messages'][0]['content'].split('Memory output_schema:',1)[1].split('\nSession settings: ',1)[0]
+            self.assertEqual(set(json.loads(writer_text)['properties']),{'memory'})
+            if output_format=='json_schema':
+                schema=review['response_format']['json_schema']['schema']
+                self.assertEqual(set(schema['properties']),{'memory'})
+                self.assertEqual(schema['required'],['memory'])
+            self.assertEqual(len(normal[-1]['messages']),2,'new window starts from a fresh ordinary observation')
+            self.assertEqual(s.model_calls,{'foreground':4,'compaction':0,'memory':1})
 
     async def test_memory_review_repair_keeps_original_request_and_required_schema(self):
         calls=[]
         def handler(request):
             body=json.loads(request.content);calls.append(body)
-            value={} if len(calls)<3 else {'memory':[{'place':'room','activity':'I read'}]}
+            value={} if len(calls)<4 else {'memory':[{'id':'activity_1','place':'room','activity':'I read'}]}
             return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(value)},'finish_reason':'stop'}]})
         client=ForegroundClient({'base_url':'http://model.test/v1','model':'test','image_transport':'base64','output_format':'json_schema'})
         await client.chat.http.client.aclose();client.chat.http.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
         s=self.make(client,budget=2)
         for t in range(2):await s.submit(frame=frame(t));await s.wait_idle()
-        self.assertEqual(len(calls),3)
+        self.assertEqual(len(calls),4)
         self.assertEqual(s.last_decision['status'],'ok')
-        self.assertTrue(all('memory' in c['response_format']['json_schema']['schema']['required'] for c in calls[1:]))
-        self.assertEqual(calls[1]['messages'][:-1],calls[2]['messages'][:-2])
-        update=json.loads(calls[2]['messages'][-2]['content'][0]['text'])
+        self.assertTrue(all('memory' in c['response_format']['json_schema']['schema']['required'] for c in calls[2:]))
+        self.assertEqual(calls[2]['messages'][:-1],calls[3]['messages'][:-2])
+        update=json.loads(calls[3]['messages'][-2]['content'][0]['text'])
         self.assertIn('memory_request',update)
 
     async def test_new_choice_terminates_itself_even_with_an_older_active_task(self):

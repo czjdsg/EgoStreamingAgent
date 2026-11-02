@@ -8,6 +8,7 @@ from .memory_values import normalized,terms
 from .real_time import iso,memory_time_window
 from .activity_evidence import ActivityEvidence,REPRESENTATIVE_TABLE
 from .activity_keyframes import ActivityKeyframes
+from .activity_patches import ActivityIdPatches
 
 ALL_HISTORY=object()
 
@@ -16,7 +17,7 @@ def key(value):return ' '.join(value.casefold().split())
 def cosine(a,b):return sum(x*y for x,y in zip(a,b)) if a and b and len(a)==len(b) else 0.
 
 
-class ActivityMemory(ActivityKeyframes,ActivityEvidence,EvidenceStore):
+class ActivityMemory(ActivityIdPatches,ActivityKeyframes,ActivityEvidence,EvidenceStore):
     layout='place_activity'
 
     def __init__(self,directory,embedding=None,k=8,*,real_time_enabled=False,real_time_injection=False,timezone='Asia/Shanghai',clock_source='real'):
@@ -28,6 +29,7 @@ class ActivityMemory(ActivityKeyframes,ActivityEvidence,EvidenceStore):
           CREATE TABLE IF NOT EXISTS am_places(session TEXT,id TEXT,label TEXT,available_at REAL,PRIMARY KEY(session,id));
           CREATE TABLE IF NOT EXISTS am_activities(session TEXT,id TEXT,place_id TEXT,label TEXT,start REAL,available_at REAL,PRIMARY KEY(session,id));
           CREATE TABLE IF NOT EXISTS am_labels(seq INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT,activity_id TEXT,label TEXT,available_at REAL);
+          CREATE TABLE IF NOT EXISTS am_place_versions(seq INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT,activity_id TEXT,place_id TEXT,available_at REAL);
           CREATE TABLE IF NOT EXISTS am_marks(seq INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT,ts REAL,activity_id TEXT,available_at REAL,batch_start REAL,batch_end REAL);
           CREATE TABLE IF NOT EXISTS am_interactions(session TEXT,id TEXT,activity_id TEXT,text TEXT,ts REAL,available_at REAL,batch_start REAL,batch_end REAL,PRIMARY KEY(session,id));
           CREATE TABLE IF NOT EXISTS am_entities(session TEXT,id TEXT,label TEXT,available_at REAL,PRIMARY KEY(session,id));
@@ -65,6 +67,10 @@ class ActivityMemory(ActivityKeyframes,ActivityEvidence,EvidenceStore):
     def _id(self,session,kind):
         row=self.db.execute('SELECT n FROM am_ids WHERE session=? AND kind=?',(session,kind)).fetchone()
         n=(row[0] if row else 0)+1
+        while any(self.db.execute(f'SELECT 1 FROM {table} WHERE session=? AND id=?',
+                                 (session,f'{kind}_{n}')).fetchone()
+                  for table in ['am_activities','am_places','am_interactions','am_entities']):
+            n+=1
         self.db.execute('INSERT OR REPLACE INTO am_ids VALUES(?,?,?)',(session,kind,n));return f'{kind}_{n}'
 
     def observe_frames(self,session,frames,cutoff,capture_times=None,**ignored):
@@ -209,7 +215,8 @@ class ActivityMemory(ActivityKeyframes,ActivityEvidence,EvidenceStore):
             from .protocol_errors import schema_issues,describe_issues
             issues=schema_issues(arguments({'type':'string','minLength':1})[kind],args)
             if issues:raise ValueError(describe_issues(issues))
-            if 'interaction_id' in args:self._interaction_evidence(session,args['interaction_id'],cutoff,known_ids)
+            if 'activity_id' in args:self._activity_record(session,args['activity_id'],cutoff,known_ids)
+            elif 'interaction_id' in args:self._interaction_evidence(session,args['interaction_id'],cutoff,known_ids)
             else:
                 _,refs=self._entity_evidence(session,args['entity_id'],cutoff,known_ids)
                 if args.get('frame_id') and args['frame_id'] not in {r['frame_id'] for r in refs}:
@@ -309,7 +316,7 @@ class ActivityMemory(ActivityKeyframes,ActivityEvidence,EvidenceStore):
 
     def window_segments(self,session,records,frames,reviewed,cutoff):
         """Validate a partition; frame references, not model clocks, define its bounds."""
-        from .window_memory import RECORD_SCHEMA
+        from .window_memory import LEGACY_RECORD_SCHEMA as RECORD_SCHEMA
         from .window_memory import normalize_records
         from .protocol_errors import schema_issues,describe_issues
         records,_=normalize_records(records)
@@ -371,6 +378,9 @@ class ActivityMemory(ActivityKeyframes,ActivityEvidence,EvidenceStore):
         defs={r['id']:dict(r) for r in self.db.execute('SELECT * FROM am_activities WHERE session=? AND available_at<=?',(session,cutoff))}
         for row in self.db.execute('SELECT * FROM am_labels WHERE session=? AND available_at<=? ORDER BY seq',(session,cutoff)):
             if row['activity_id'] in defs:defs[row['activity_id']]['label']=row['label']
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='am_place_versions'").fetchone():
+            for row in self.db.execute('SELECT * FROM am_place_versions WHERE session=? AND available_at<=? ORDER BY seq',(session,cutoff)):
+                if row['activity_id'] in defs:defs[row['activity_id']]['place_id']=row['place_id']
         active=self._current(session,cutoff);active_interaction=self._active_interaction(session,cutoff);nodes={}
         def activity(ident):
             if not ident or ident not in defs:return None
@@ -536,10 +546,11 @@ class ActivityMemory(ActivityKeyframes,ActivityEvidence,EvidenceStore):
         if root:result['node']=self._context(g,root)
         return result
 
-    def _entry(self,graph,activity):
+    def _entry(self,graph,activity,*,matches=None):
         a=activity;place=graph['places'].get(a.get('place_id'))
         interactions=[]
         for ident in a['children']:
+            if matches is not None and ident not in matches.get('interaction',()):continue
             n=graph['nodes'][ident]
             if n.get('evidence_type')=='representative_frames':
                 interactions.append({'id':n['id'],'text':n['label'],
@@ -550,19 +561,22 @@ class ActivityMemory(ActivityKeyframes,ActivityEvidence,EvidenceStore):
                                  'representative_frame_ids':n.get('representative_frame_ids',[]),
                                  'frame_count':len(n['frame_ids']),'ongoing':not n['closed']})
         entities=[{'id':e['id'],'name':e['label'],'frame_ids':e.get('_activity_frames',{}).get(a['id'],[f for f in e['frame_ids'] if f in a['frame_ids']])}
-                  for e in (graph['entities'][i] for i in a['entity_ids'])]
+                  for e in (graph['entities'][i] for i in a['entity_ids'])
+                  if matches is None or e['id'] in matches.get('entity',())]
         time={'video':{'start':a['time_range'][0],'end':a['time_range'][1]}}
         if a.get('absolute_time_range'):
             time['absolute']={k:iso(v,self.clock['zone']) for k,v in zip(['start','end'],a['absolute_time_range'])}
             time['source']=self.clock['source']
         return {'id':a['id'],'place':place['label'] if place else None,
-                'activity':a['label'],'time':time,'interactions':interactions,
-                'entities':entities,'frame_count':len(a['frame_ids']),'closed':a['closed'],'time_owner':'harness'}
+                'activity':a['label'],'time':time,
+                **({'interactions':interactions} if matches is None or 'interaction' in matches else {}),
+                **({'entities':entities} if matches is None or 'entity' in matches else {}),
+                'frame_count':len(a['frame_ids']),'closed':a['closed'],'time_owner':'harness'}
 
     @staticmethod
     def _field_texts(graph,a):
         return {'place':[graph['places'][a['place_id']]['label']] if a.get('place_id') else [],
-                'activity':[a['label']],
+                'activity':[a['label']] if a['label'] else [],
                 'interaction':[graph['nodes'][i]['label'] for i in a['children']],
                 'entity':[graph['entities'][i]['label'] for i in a['entity_ids']]}
 
@@ -571,8 +585,8 @@ class ActivityMemory(ActivityKeyframes,ActivityEvidence,EvidenceStore):
         resolved=self._resolve_time(session,args['time'],cutoff) if args.get('time') else None
         cutoff,visibility=self._scope(cutoff,archive_cutoff)
         if cutoff is None:return {'entries':[],'frames':[],'coverage':'no_archived_history',**visibility}
-        # Build the COMPLETE archived entry; filters select entries without
-        # discarding their other fields or clipping their historical content.
+        # Time and archive scope apply before scoring. Child queries return
+        # selected matches with their activity, rather than all their siblings.
         g=self._snapshot(session,cutoff)
         candidates=[n for n in g['nodes'].values() if n['kind']=='activity']
         if resolved:
@@ -586,25 +600,58 @@ class ActivityMemory(ActivityKeyframes,ActivityEvidence,EvidenceStore):
         if self.http and candidates:
             for text in dict.fromkeys(args[f] for f in fields):
                 query_vectors[text]=await self._embed([{'type':'text','text':text}],query=True)
-        ranked=[]
+        order=args.get('order','relevance');limit=args.get('limit',8)
+        child_fields=set(fields)&{'interaction','entity'}
+        ranked=[];hits=[]
         for a in candidates:
-            field_texts=self._field_texts(g,a);scores={}
+            field_texts=self._field_texts(g,a);scores={};children={}
             for field in fields:
                 values=field_texts[field];qvec=query_vectors.get(args[field]);words=terms(args[field])
                 if qvec:
-                    scores[field]=max([max(0.,cosine(qvec,cache.get(self._cache_key(field+'\n'+text)))) for text in values],default=0.)
+                    similarities=[max(0.,cosine(qvec,cache.get(self._cache_key(field+'\n'+text)))) for text in values]
                 elif words:
-                    scores[field]=max([len(words & terms(text))/len(words) for text in values],default=0.)
-                else:scores[field]=0.
+                    similarities=[len(words & terms(text))/len(words) for text in values]
+                else:similarities=[0.]*len(values)
+                scores[field]=max(similarities,default=0.)
+                if field in child_fields:
+                    children[field]=list(zip(a['children'] if field=='interaction' else a['entity_ids'],similarities))
+            if child_fields:
+                for field,items in children.items():
+                    for ident,similarity in items:
+                        # A place/activity match alone must not manufacture a
+                        # matching child when its own field did not match.
+                        if similarity<=0:continue
+                        hits.append({'activity':a,'field':field,'id':ident,'similarity':similarity,
+                                     'field_scores':scores,'score':sum({**scores,field:similarity}.values())})
+                continue
             score=sum(scores.values())
             if fields and score<=0:continue
             ranked.append({**self._entry(g,a),'field_scores':scores,'score':score})
-        order=args.get('order','relevance')
+        if child_fields:
+            # Limit actual child hits before grouping; a busy activity cannot
+            # expose all its other children merely because one child matched.
+            hits.sort(key=(lambda hit:hit['activity']['time_range'][0]) if order=='earliest' else
+                          (lambda hit:-hit['activity']['time_range'][1]) if order=='latest' else
+                          (lambda hit:(-hit['score'],hit['activity']['time_range'][0])))
+            grouped={}
+            for hit in hits[:limit]:
+                ident=hit['activity']['id']
+                group=grouped.setdefault(ident,{'activity':hit['activity'],'matches':{},
+                    'field_scores':{f:0. if f in child_fields else value for f,value in hit['field_scores'].items()}})
+                field=hit['field']
+                group['matches'].setdefault(field,set()).add(hit['id'])
+                group['field_scores'][field]=max(group['field_scores'][field],hit['similarity'])
+            for group in grouped.values():
+                ranked.append({**self._entry(g,group['activity'],matches=group['matches']),
+                    'field_scores':group['field_scores'],'score':sum(group['field_scores'].values())})
+            total_matches=len({hit['activity']['id'] for hit in hits})
+            truncated=len(hits)>limit
+        else:
+            total_matches=len(ranked);truncated=len(ranked)>limit
         ranked.sort(key=(lambda e:e['time']['video']['start']) if order=='earliest' else (lambda e:-e['time']['video']['end']) if order=='latest' else (lambda e:(-e['score'],e['time']['video']['start'])))
-        limit=args.get('limit',8)
         return {'entries':ranked[:limit],'fields':fields,'score_rule':'sum_of_field_scores',
                 'array_field_rule':'maximum_item_similarity','images_attached':False,
-                'total_matches':len(ranked),'truncated':len(ranked)>limit,
+                'total_matches':total_matches,'truncated':truncated,
                 **({'resolved_time':resolved} if resolved else {}),
                 'visual_index_source':'disabled','cutoff':cutoff,**visibility}
 

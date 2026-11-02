@@ -51,7 +51,7 @@ class OVOTests(unittest.TestCase):
             five += len(options)==5
         self.assertEqual(five, 13)
 
-    @unittest.skipUnless((OFFICIAL/'OVOBenchScore.py').is_file(), 'Set OVOBENCH_ROOT for optional official-evaluator integration tests')
+    @unittest.skipUnless((OFFICIAL/'OVOBenchScore.py').is_file(), 'Set OVOBENCH_ROOT for optional official-data integration tests')
     def test_official_three_group_macro_not_question_micro(self):
         items, predictions = [], {}
         groups = {'backward':['EPM','ASI','HLD'], 'realtime':['OCR','ACR','ATR','STU','FPD','OJR'], 'forward':['REC','SSR','CRR']}

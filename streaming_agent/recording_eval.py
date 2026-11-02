@@ -21,21 +21,13 @@ from . import checkpoints
 
 DRIVER = 'recording_timeline_v1'
 MCQ_INSTRUCTIONS = (
-    'Observe one continuous first-person recording and update activity records when requested. '
-    'Stay silent between user questions. Questions arrive individually during the stream. '
-    'Answer only the question that has actually arrived; never anticipate later questions. '
-    'Each arriving question is separate: add a mode=choice task with a new unique task_id even if immediately answerable, '
-    'with the question and answer requirements in text and labeled alternatives in options; faithful paraphrasing is allowed. '
-    'The current task contains the question/options; use the available frames and earlier '
-    'records to establish the answer. Tool rounds at the SAME video cutoff are allowed; omit '
-    'speech while gathering evidence. '
-    'Use its automatic event without trigger/rearm, then speech and terminate with that question\'s explicit task_id. '
-    'Do not reuse or revise another question task. speech must be exactly one of the option labels '
-    'supplied with the current question. Some questions have more than four options, up to J; '
-    'keep labels aligned with the supplied choices, including labels beyond D. '
-    'Only speech in the SAME response as terminate is submitted; the first submitted answer is final. '
-    'Once a reply is ready, stay silent while it is delivered. After answering, continue observing '
-    'the same recording and complete the requested activity-record updates.'
+    'Observe one continuous first-person recording; stay silent between arriving questions. '
+    'Register each as a separate mode=choice task with a new task_id; preserve the full '
+    'question/requirements and ALL labeled options, including labels beyond D (up to J). '
+    'Use current context and earlier evidence as needed; tool rounds stay at the question cutoff. '
+    'Submit one option label in speech with terminate(task_id) in the SAME response; '
+    'the first submission is final. Then continue observing; never anticipate later questions '
+    'or reuse another question task.'
 )
 
 
@@ -376,8 +368,7 @@ async def run_recording(recording, settings, directory, *, resume_from=None,
                         if audio_source:
                             await transcribe_observation(session, audio_source, observation['video_time'])
                         await session.submit(frames=frames, text=observation['text'],
-                            video_time=observation['video_time'], request_id=f'{recording["id"]}:batch-{index}',
-                            flush_memory=index == len(observations) - 1)
+                            video_time=observation['video_time'], request_id=f'{recording["id"]}:batch-{index}')
                         if qid is not None:
                             new_inputs = set(session.inputs) - before_inputs
                             if len(new_inputs) != 1:

@@ -1,4 +1,4 @@
-"""One foreground review at context retirement, with a stable system prefix."""
+"""An independent record-writing call for each complete camera window."""
 import copy
 import json
 import re
@@ -21,114 +21,145 @@ RECORD_SCHEMA['properties']['interactions']['items'] = {
             'description':'Zero to three observed originals belonging to this activity. Select evidence only; no interaction endpoints or ongoing state.'}},
     'required':['text','representative_frame_ids'],'additionalProperties':False}
 
+# Historical storage/checkpoint adapters keep their old partition contract.
+# The live writer uses explicit activity IDs and sparse patches instead.
+LEGACY_RECORD_SCHEMA = copy.deepcopy(RECORD_SCHEMA)
+RECORD_SCHEMA['properties'].pop('refine_activity', None)
+RECORD_SCHEMA['properties'].pop('through_frame', None)
+RECORD_SCHEMA['properties']['id'] = {
+    'type': 'string', 'minLength': 1, 'maxLength': 64, 'pattern': '^[A-Za-z][A-Za-z0-9_-]{0,63}$',
+    'description': 'Activity ID chosen by the model, such as a1. Reuse it to edit the same entry; choose a new unique ID for a new occurrence.'}
+RECORD_SCHEMA['properties']['from_frame'] = {
+    **TEXT, 'description': 'First observed original of a NEW activity. Omit for the review first frame. Existing IDs keep their timeline and must omit this field.'}
+RECORD_SCHEMA['required'] = ['id']
+RECORD_SCHEMA.pop('dependentRequired', None)
+RECORD_SCHEMA['anyOf'] = [{'required': [field]} for field in ['activity', 'place', 'interactions', 'entities']]
+RECORD_SCHEMA['properties']['activity']['description'] = 'First-person activity description. Omit to keep it; editing it never allocates a new activity ID.'
+RECORD_SCHEMA['properties'] = {field: RECORD_SCHEMA['properties'][field]
+    for field in ['id', 'activity', 'place', 'from_frame', 'interactions', 'entities']}
+
 # The fixed system prefix describes read tools but never the writing contract.
-# A requested retirement review adds the writing instructions/schema to that
-# observation only, preserving the system prefix and ordinary input shape.
-READ_PROMPT = """Earlier-record tools:
-memory_retrieve searches by place, activity, interaction, entity and/or time. Use the named
-conditions in its schema, not query or fields. It returns complete activity entries with
-their interactions, entities and evidence references, without images.
-memory_browse lists activities or opens a supplied activity ID to see its interactions.
-memory_inspect shows up to three selected originals (representative_frame_ids) for an interaction_id, or a cited
-view for an entity_id. Use only IDs actually supplied in state or tool results.
-memory_expand obtains additional activity-context frames near the interaction's representatives
-when those views are insufficient. They are context, not a model-labelled event interval.
-image_crop examines an original already visible in the current context.
-Only returned_frame_ids and already_visible_frame_ids have shown images; deferred_frame_ids
-have not. Inspect or expand an original before cropping it. A text reference is not an image.
-Time uses the absolute ISO timestamps or relative ISO durations defined in the tool schema.
-Relative time is measured from the current observation. Similarity is relevance, not proof
-of identity or of a first/last occurrence. Check the evidence and temporal relation.
+# Writing instructions/schema belong only to the independent memory call.
+ORDINARY_PROMPT = """With no pending work or new request, {} is a complete silent response.
+Use only the normal output_schema; do not copy input state into output.
+memory_state is the last confirmed current active place/activity and last recorded fact,
+not a claim about the live scene. At each new window, activities gives a brief chronological overview
+of earlier activities (ID, time range, place, description), without detailed evidence.
 """
 
-ORDINARY_PROMPT = """Use the normal output_schema for ordinary speech, tasks and tools.
-With no pending work or new user request, {} is a complete silent response.
-Do not add top-level output fields absent from that schema. Only the LATEST observation
-may provide memory_request.output_schema_extension; merge its properties/required fields
-into the normal schema for THAT response only. Earlier requests do not change a later schema.
-tasks describes the current tasks. memory_state describes the last confirmed current active
-state: current place/activity, stored counts and last_interaction (an already recorded fact,
-not an ongoing interval). Compare it with the new images; do not repeat unchanged facts.
-At the beginning of each new window, activities gives a brief chronological overview of the
-earlier activities: ID, time range, place and activity description only. It includes no
-interaction/entity details or images. Use it to understand what happened and choose where to
-look. If the current window, this overview and other supplied text do not solve the current
-task, retrieve the needed earlier records. Input state is not an output to copy back.
-Before any actual user request, leave tasks empty; observations alone are not user tasks.
 
-""" + READ_PROMPT
+READ_TOOL_PROMPTS = {
+    'memory_retrieve': 'memory_retrieve: named place/activity/interaction/entity conditions, never query/fields.\n'
+        'Time filters first; text-field scores add. Interaction/entity queries return only selected\n'
+        'matching children grouped under their activity, omitting other children. limit caps child hits\n'
+        'before grouping (default8); other queries return complete entries. No images.',
+    'memory_browse': 'memory_browse: optional text navigation to locate an entry/ID. Omit node_id to list\n'
+        'activities, or supply an activity ID to open it. node_id and level are alternatives; do not\n'
+        'supply both. It shows no images and is not required after retrieval.',
+    'memory_inspect': 'memory_inspect: choose exactly one activity_id, interaction_id or entity_id.\n'
+        'activity_id samples its saved originals, even without interactions/entities: optional time and\n'
+        'limit (default32, max128). Repeat to see additional unseen frames, or narrow time.\n'
+        'interaction_id alone shows its 0..3 representatives. Add limit=1..128 or time to inspect\n'
+        'unseen nearby context (time without limit defaults to8). With no representatives, context\n'
+        'is sampled uniformly from its activity. entity_id shows its cited original\n'
+        '(optional frame_id selects a known entity view).',
+    'image_crop': 'image_crop: an original already visible in context; frame_id and\n'
+        'bbox_1000=[x1,y1,x2,y2], integers 0..1000. Coordinates refer to the full original.',
+}
 
-PROMPT = """Update the current active state and the observed activity records for THIS RESPONSE ONLY.
-Apply memory_request.output_schema_extension to the normal output_schema. Include the required
-memory array alongside any valid speech/tasks/tools; other fields keep their normal meanings.
-An earlier update never permits writing on a later ordinary observation.
 
-Describe WHERE I was and WHAT I did, with key interactions and entities.
-Use first-person narration: activity and interaction text describe what I do/did (\"I ...\" / \"我……\").
-I am the person wearing the camera; do not narrate as an observer (\"the wearer/person ...\").
-Do not confuse your advice, the user's request, an intention or a guess with an action I completed.
-Start activity labels with I or 我 too, e.g. "I prepare dinner", not "preparing ingredients".
+def ordinary_prompt(tools):
+    """Writing stays separate; advertise only this session's read capabilities."""
+    tools = set(tools)
+    sections = [ORDINARY_PROMPT.strip()]
+    if 'memory_retrieve' in tools:
+        sections.append('''Example: a new choice question needs earlier evidence; register and retrieve without guessing:
+{"speech":"","tasks":[{"op":"add","task_id":"T1","text":"Where is the cup?","mode":"choice","options":{"A":"table","B":"shelf"}}],"tools":[{"name":"memory_retrieve","arguments":{"entity":"cup"}}]}''')
+    steps = ['Use the current window first. If sufficient, answer directly.']
+    if 'image_crop' in tools:
+        steps[-1] += ' For a visual detail, image_crop can examine an original already visible here.'
+    if 'memory_retrieve' in tools:
+        steps.append('If insufficient, memory_retrieve searches earlier records. If its TEXT establishes the\n'
+                     '   answer, answer directly; no further tool is needed.')
+    elif 'memory_browse' in tools:
+        steps.append('If insufficient, memory_browse locates earlier activity records and their references.\n'
+                     '   If their text establishes the answer, answer directly.')
+    if 'memory_inspect' in tools:
+        steps.append('If a relevant entry needs visual confirmation, memory_inspect shows activity or interaction/entity originals.')
+        steps[-1] += ' If needed, request more with the same interaction_id plus limit, or narrow time.'
+    steps.append('If available evidence still cannot solve the task, ask the user a specific question\n'
+                 '   and use wait_for_user; do not guess or repeat unhelpful searches.')
+    sections.append('Evidence flow, separately for each task:\n' + '\n'.join(
+        f'{i}. {step}' for i, step in enumerate(steps, 1)))
+    if tools:
+        sections.append('Speech for an answered task may accompany tools for another task.\n'
+                        'Use returned evidence before deciding; a requested result is not yet received.')
+    if tools & {'memory_retrieve', 'memory_browse', 'memory_inspect'}:
+        sections.append('Reads expose previous windows, not this window. Use only returned IDs.\n'
+                        'Similarity or a text reference is not visual proof.')
+    for name, instruction in READ_TOOL_PROMPTS.items():
+        if name in tools:
+            sections.append(instruction)
+    if 'memory_inspect' in tools:
+        sections.append('returned_frame_ids/already_visible_frame_ids identify shown images, except IDs listed\n'
+                        'in deferred_frame_ids/deferred_image_ids: those have NOT been shown.')
+        if 'image_crop' in tools:
+            sections.append('Fetch a historical original with the image-reading tool and view it before cropping.')
+    if tools & {'memory_retrieve', 'memory_browse', 'memory_inspect'}:
+        sections.append('Time: absolute={start,end} ISO timestamps with timezone, or relative={start_ago,end_ago}\n'
+                        'ISO durations before the CURRENT observation, oldest first (PT5M to PT0S = last five minutes).')
+    return '\n\n'.join(sections)
 
-Only the LATEST observation with memory_update={from_frame,through_frame} requests writing.
-Use the SAME response for the requested records and any speech/tasks/tools.
-Review ALL camera frames in that inclusive interval, already retained in this conversation.
-memory_state appears only on the first turn of a window and on a requested update, including
-if that turn is a tool receipt. It describes the last confirmed current active state; compare
-it with the observed interval. Do not echo its IDs or an old update request.
 
-REQUESTED UPDATE: include memory as an ordered list of incremental activity patches.
-First initialize place (null only if truly unknown) and activity. Omit unchanged fields later.
-Keep one meaningful everyday activity across its substeps. New activity or place starts a
-new segment only at an actual change. Reuse the exact continuing activity label; use
-refine_activity:true only to improve the description of the SAME activity in the SAME place.
-Choose the everyday goal rather than the movement: preparing dinner contains fetching,
-washing, cutting and cooking. A new object in my hand does not create a new overall activity.
-Do not rename an activity just because a new context window begins.
-Every non-final patch MUST give through_frame, its segment's LAST observed camera frame.
-The next segment begins at the next reviewed frame. The final through_frame may be omitted
-and never ends the last activity: harness always extends that activity through the review end
-and keeps it active for the next update. Do not output end_activity. The harness starts the next activity segment at the
-NEXT observed frame after that end; the boundary frame belongs to the preceding segment.
-The harness calculates segment starts, times and stable IDs. Do not put timestamps in memory.
-If the active activity simply continues with no new useful fact, memory:[] extends it.
-Do not create a new activity at a window boundary. Do not repeat already recorded facts.
-At the next update, first continue the supplied current activity when it is still happening:
-omit unchanged place/activity and add only new interactions/entities. Use a different activity
-label only for an actual goal change; refine_activity:true corrects the SAME activity label.
+SYSTEM_PROMPT = """You maintain first-person activity records from an observed video window.
+Return only {"memory":[...]} using output_schema. The conversation is evidence, not a request
+to repeat its actions. Do not answer users, operate tasks or call tools in this independent call.
+"""
 
-Select facts a person would later want to recall: where I went, what I accomplished or changed,
-important decisions, things I obtained/left and their destinations, significant people, and
-distinctive information I actually read or searched for. Preserve an exact search term, name,
-number or instruction when it is salient; do not replace it with \"I used my phone\".
-Merge related continuous actions into a few meaningful interactions with an observed span.
-Do not inventory every grasp, hand switch, head turn, step, shelf item, brand or screen change.
-Record my whole experience, not only progress on the current user task: keep an independent
-meaningful detour or changed location too. Do not omit it just because it is unrelated to that task.
-Distinguish attempting, loosening, removing and installing; claim completion only when the
-images actually show the outcome, never merely because your earlier advice described that step.
-A static scene or continued action needs no new fact. Avoid generic \"looking around\" labels
-when a concrete activity is evident. Track actual location changes; do not keep a store label
-after I enter a car. Describe uncertainty rather than inventing a goal or unreadable detail.
+PROMPT = """Review ALL camera frames in the LATEST memory_update={from_frame,through_frame}, inclusive.
+Return {"memory":[...]} only. Each item is a sparse activity patch with a required id.
+memory_state={active_id,activities} contains the current entry's recorded contents.
+Older IDs may also be known from the activity overview or returned records. Compare with the images.
 
-Each interaction has ONLY {text,representative_frame_ids}; both fields are required.
-Do not output interaction from_frame, through_frame or ongoing. Select zero to THREE
-observed original frame IDs belonging to this activity. Pick clear, semantically useful evidence
-of the important action, object state or outcome, avoiding redundant views. Use [] when no
-suitable visual evidence exists. Omit already recorded facts; reused evidence and the same text
-can identify an update to the same fact. Otherwise new interactions append to the current activity.
-Do not add an interaction merely to acknowledge new frames. All originals remain auto-archived;
-these IDs select evidence references only, never control image storage or visual embedding.
-Omitting interactions or writing interactions:[] adds no fact and never closes the activity.
-entities are {name,frame_id}; a prior observed frame may
-identify the SAME entity across activities, but never cite a frame later than this segment:
-only key objects or people with a useful evidence frame, not every visible object. People are
-valid entities, but do not invent their identity. All original frames are archived automatically.
-Do not make every display, brand, weather view or changed screen into a new entity. Keep stable
-names for the same physical object; the contents of its display are facts, not new objects.
-Inside memory entries, never output image data, boxes, time values, record/entity IDs,
-phase/action/note, or memory tools for writing. The memory list is the sole record-update entrance. Do not repeat already
-accepted records. Continue the current tasks normally when records are being updated.
+Describe WHERE I was and WHAT I did. Begin activity labels and interactions with I or 我;
+I am the person wearing the camera. Record observed actions/results, not advice, intentions
+or guesses. Keep important destinations, outcomes, people and distinctive facts I read;
+preserve salient names/numbers/search terms. Include meaningful detours beyond the user task.
+Do not inventory every grasp, hand switch, head turn or screen change. Merge related substeps
+into a few useful facts; continued behavior or a static scene needs no new fact.
 
+- Choose a new unique activity id (e.g. a1) for a genuinely new activity occurrence.
+  Reuse an existing id to change its description/place or append interactions/entities.
+  ID selects the entry; changing a description does NOT create a new activity.
+- First review and later reviews use exactly the SAME patch rules. A new ID starts from
+  activity:"", place:null, interactions:[], entities:[]. Supply only the additions/changes.
+  No empty placeholder entry is saved by the harness.
+- Omit unchanged IDs and fields; omission never deletes or clears existing content.
+  Every emitted item must make at least one actual addition/change. id alone, empty lists,
+  or repeating the same description/facts makes no change: omit that item instead.
+  memory:[] means no content change; the current activity still owns continuing frames.
+- A new activity may give from_frame, its FIRST observed original in this review; omit it
+  to start at the review first frame. Multiple new activities need distinct start frames.
+  The prior activity automatically owns frames before that start. The last stays active.
+  Existing IDs MUST omit from_frame: historical edits do not reopen or move an activity.
+  On the first review, the first activity must cover the first reviewed frame.
+  All frame ownership, timestamps and allocated child IDs are maintained by the harness.
+- Preparing a meal includes fetching, washing and cooking; do not make each movement a
+  new activity. Keep the same id while the actual goal and place continue. A real new goal
+  or place visit uses a new ID. Editing place under an old ID corrects its location; it
+  must not rewrite a past visit to the current location. Correct descriptions directly
+  under the ID; no separate refinement flag is needed.
+- interactions: {text,representative_frame_ids}, both required. Select 0..3 clear observed
+  originals belonging to that activity; [] if none is suitable. No interaction endpoints or
+  ongoing field. New facts append; matching text/evidence may update an existing fact.
+  Omitted/empty interactions adds nothing and does not end the activity.
+- entities: {name,frame_id}, key objects or people only. Reuse stable names for the same
+  physical entity; an earlier view may identify it, never a frame later than this segment.
+
+All originals are auto-archived. Do not repeat accepted facts or output images, boxes,
+timestamps, refine_activity, through_frame, end_activity, phase/action/note. Only activity IDs
+are model-chosen; interaction/entity IDs are harness-owned. Do not invent identity or unreadable
+details; distinguish attempting from completing an action and state uncertainty.
 """
 
 
@@ -139,7 +170,23 @@ def schema_extension():
 
 
 def review_request():
-    return {'instruction': PROMPT, 'output_schema_extension': schema_extension()}
+    # The independent writer's system prefix already contains its output schema.
+    # Keep the strict schema for validation/native decoding, not a duplicate prompt.
+    return {'instruction': PROMPT}
+
+
+def writer_contract():
+    """Reuse the exact existing record shape, in a separate immutable prefix."""
+    return SYSTEM_PROMPT, {'type': 'object', **schema_extension(), 'additionalProperties': False}
+
+
+def validate_review(value):
+    """A writer cannot execute user-facing actions; tolerate empty legacy no-ops."""
+    from .agent_protocol import ContractError, validate
+    parsed = validate(value, activity_memory=True, window_memory=True, require_memory=True)
+    if any(parsed.get(k) for k in ['speech', 'tasks', 'tools', 'preferences']):
+        raise ContractError('An independent record-writing call may output only memory', value)
+    return {'memory': parsed['memory']}
 
 
 def review_schema(normal_schema):
@@ -153,11 +200,12 @@ def review_schema(normal_schema):
 REPAIR = """Return the complete corrected response. On this turn activity-record updating is {permission}.
 When disabled, OMIT memory entirely. When requested, include an ordered memory list reviewing
 the whole requested interval: first-person meaningful activities and key facts, not a frame-by-frame log.
-Non-final segments require through_frame. The LAST activity always remains active and extends
-to the review end. Interactions have ONLY text and representative_frame_ids (zero to three
+Every item requires id and at least one real addition/change; omit unchanged IDs.
+Use from_frame only for a new activity occurrence. Existing IDs keep their timeline.
+Interactions have ONLY text and representative_frame_ids (zero to three
 observed originals in their activity); never emit interaction endpoints or ongoing.
-Keep the current activity when it continues; append new facts/entities without renaming it.
-Harness owns times, activity starts and record IDs. Do not omit still-valid task or reply work.
+Keep the current activity id when it continues; edit descriptions or append facts under that id.
+Harness owns times and child IDs. Do not omit still-valid task or reply work.
 """
 
 
@@ -170,11 +218,12 @@ def issue_hint(issue):
         if field=='representative_frame_ids':
             return ('Choose zero to three observed original IDs belonging to this activity; '
                     'use [] if none is suitable. Interactions need only text and representative_frame_ids.')
-    if re.fullmatch(r'memory\.\d+\.through_frame',path):
-        return ('This is an ACTIVITY segment end: every non-final activity needs an observed endpoint; '
-                'the final activity is always extended by harness and remains active.')
-    return ('This turn requests activity records. Interactions contain only text and '
-            'representative_frame_ids; no endpoints or ongoing. The last activity remains active.')
+    if re.fullmatch(r'memory\.\d+\.id',path):
+        return 'Each activity patch needs id. Reuse its existing ID to edit, or choose a new unique activity ID.'
+    if re.fullmatch(r'memory\.\d+\.(from_frame|through_frame|refine_activity)',path):
+        return 'Use id to select an activity. Only NEW IDs may use from_frame; existing IDs keep their timeline. No through_frame or refine_activity.'
+    return ('Each activity patch needs id and a real addition/change. Omit unchanged IDs/fields. '
+            'Interactions contain only text and representative_frame_ids; no endpoints or ongoing.')
 
 
 def normalize_records(records):

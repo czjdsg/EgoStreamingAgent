@@ -19,6 +19,15 @@ def read_context(messages):
             marker = "Session settings: "
             if marker in content:
                 settings = json.loads(content.rsplit(marker, 1)[1])
+            elif 'Normal output_schema:' in content:
+                # HTTP fixtures must use the capabilities actually shown to the
+                # model; raw session configuration is no longer sent to it.
+                text = content.split('Normal output_schema:', 1)[1].lstrip()
+                schema, _ = json.JSONDecoder().raw_decode(text)
+                props = schema['properties']
+                settings = {'enabled_tools': [b['properties']['name']['const']
+                    for b in props.get('tools', {}).get('items', {}).get('oneOf', [])],
+                    'features': {'profile_memory': 'preferences' in props}}
             continue
         if message["role"] == "assistant":
             value = json.loads(content)

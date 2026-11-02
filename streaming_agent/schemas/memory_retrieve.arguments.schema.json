@@ -17,13 +17,13 @@
       "type": "string",
       "minLength": 1,
       "pattern": "\\S",
-      "description": "Desired interaction; compared with each stored interaction, taking the best match."
+      "description": "Search individual interactions; return selected matches grouped under their activities, without unrelated children."
     },
     "entity": {
       "type": "string",
       "minLength": 1,
       "pattern": "\\S",
-      "description": "Desired entity; compared with each stored entity, taking the best match."
+      "description": "Search individual entities; return selected matches grouped under their activities, without unrelated children."
     },
     "order": {
       "enum": [
@@ -35,7 +35,8 @@
     "limit": {
       "type": "integer",
       "minimum": 1,
-      "maximum": 32
+      "maximum": 32,
+      "description": "Default 8. With interaction/entity conditions, limit child hits before grouping by activity; otherwise limit complete activity entries."
     },
     "time": {
       "oneOf": [
