@@ -7,8 +7,10 @@ transcription are idle.
 from __future__ import annotations
 
 import base64
+import asyncio
 import copy
-from contextlib import closing
+from contextlib import closing, contextmanager
+import fcntl
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -30,8 +32,200 @@ FIELDS = (
     'generation', 'work_seq', 'turn_count', 'event_count', 'answer_count',
     'tool_count', 'model_calls', 'internal_turns', 'question_continuations',
     'last_decision', 'skipped_turns', 'reasons',
+    'end_of_stream', 'end_of_stream_done',
 )
 ASR_FIELDS = ('entries', 'revisions', 'identities', 'segment', 'start', 'end', 'pcm', 'source_ids')
+# These are content-addressed caches or store compatibility metadata, not
+# session-owned journal rows. Never replace or delete their live contents.
+GLOBAL_MEMORY_TABLES = {'ego_meta', 'am_vectors', 'hm_vectors'}
+
+
+def identifier(value):
+    return '"' + value.replace('"', '""') + '"'
+
+
+def table_layouts(connection):
+    result = {}
+    for name, _ in connection.execute(
+        "SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+    ):
+        columns = list(connection.execute('PRAGMA table_info(' + identifier(name) + ')'))
+        primary = [row for row in columns if row[5]]
+        counter = primary[0][1] if len(primary) == 1 and primary[0][2].upper() == 'INTEGER' else None
+        result[name] = {'columns': [row[1] for row in columns], 'counter': counter}
+    return result
+
+
+def database_scope(session, kind):
+    if kind == 'memory':
+        return {'column': 'session', 'value': session.id}
+    if kind == 'profile':
+        return {'column': 'profile', 'value': session.profiles.profile_id}
+    raise ValueError('Unknown checkpoint database kind: ' + kind)
+
+
+def prune_snapshot(connection, kind, scope):
+    """A session checkpoint contains no other session/profile journal rows."""
+    connection.execute('PRAGMA secure_delete=ON')
+    for table, layout in table_layouts(connection).items():
+        if scope['column'] in layout['columns']:
+            connection.execute('DELETE FROM ' + identifier(table) + ' WHERE '
+                               + identifier(scope['column']) + ' IS NOT ?', (scope['value'],))
+        elif kind != 'memory' or table not in GLOBAL_MEMORY_TABLES:
+            raise ValueError('Cannot determine checkpoint ownership of table: ' + table)
+    connection.commit()
+    # Remove freed pages so unrelated session text is not retained in the file.
+    connection.execute('VACUUM')
+
+
+def checkpoint_references(directory):
+    """Protect every same-directory pointer, including aliases of a snapshot.
+
+    Ambiguous JSON files or an unreadable candidate suppress cleanup. Cleanup
+    is optional; guessing about ownership must never invalidate a pointer.
+    """
+    referenced = set()
+    for candidate in directory.iterdir():
+        if not candidate.is_file():
+            continue
+        try:
+            with candidate.open('rb') as stream:
+                raw = stream.read(16385)
+            if len(raw) > 16384:
+                if not raw.lstrip() or raw.lstrip().startswith(b'{'):
+                    return None
+                continue
+            pointer = json.loads(raw)
+        except (UnicodeError, ValueError):
+            continue
+        except OSError:
+            return None
+        if isinstance(pointer, dict) and pointer.get('format') == FORMAT:
+            snapshot = pointer.get('snapshot')
+            if isinstance(snapshot, str) and Path(snapshot).name == snapshot:
+                referenced.add(snapshot)
+    return referenced
+
+
+def clean_generations(path, owner, current, previous):
+    try:
+        referenced = checkpoint_references(path.parent)
+        if referenced is None:
+            return
+        # Old unowned snapshot names are deliberately left alone. A new pointer
+        # never assumes ownership of an older pointer's checkpoint generations.
+        generations = list(path.parent.glob('snapshot-' + owner + '-*'))
+        keep = {current, previous}
+        for old in generations:
+            if old.name not in keep and old.name not in referenced and old.is_dir() and not old.is_symlink():
+                shutil.rmtree(old)
+    except OSError:
+        # Publication already committed. A cleanup race or permissions error
+        # cannot turn a successful checkpoint into a reported failed save.
+        return
+
+
+def prepare_restore(source, destination, kind, scope, entry):
+    """Validate and materialize a scoped restore before changing live stores."""
+    saved_scope = entry.get('scope')
+    if saved_scope is not None and saved_scope != scope:
+        raise ValueError('Checkpoint database ownership does not match this session/profile')
+    source_tables, target_tables = table_layouts(source), table_layouts(destination)
+    if kind == 'profile' and saved_scope is None:
+        # Legacy snapshots did not record which configured profile was active.
+        profiles = set()
+        for table, layout in source_tables.items():
+            if 'profile' in layout['columns']:
+                profiles.update(row[0] for row in source.execute(
+                    'SELECT DISTINCT profile FROM ' + identifier(table)))
+        if profiles and profiles != {scope['value']}:
+            raise ValueError('Legacy checkpoint has an ambiguous profile scope')
+    plans = []
+    for table, layout in source_tables.items():
+        if table not in target_tables or layout['columns'] != target_tables[table]['columns']:
+            raise ValueError('Checkpoint database schema differs: ' + table)
+        scoped = scope['column'] in layout['columns']
+        if not scoped and (kind != 'memory' or table not in GLOBAL_MEMORY_TABLES):
+            raise ValueError('Cannot determine checkpoint ownership of table: ' + table)
+        query = 'SELECT ' + ','.join(map(identifier, layout['columns'])) + ' FROM ' + identifier(table)
+        params = ()
+        if scoped:
+            query += ' WHERE ' + identifier(scope['column']) + '=?'
+            params = (scope['value'],)
+        if layout['counter']:
+            query += ' ORDER BY ' + identifier(layout['counter'])
+        rows = [tuple(row) for row in source.execute(query, params)]
+        if table == 'ego_meta':
+            for key, value in rows:
+                current = destination.execute('SELECT value FROM ego_meta WHERE key=?', (key,)).fetchone()
+                if current is not None and current[0] != value:
+                    raise ValueError('Shared memory store metadata differs: ' + key)
+        plans.append({'table': table, 'columns': layout['columns'], 'counter': layout['counter'],
+                      'scoped': scoped, 'rows': rows})
+    if kind == 'profile':
+        # Profiles are durable user state shared across sessions. Existing
+        # values OR a change log (including forget operations) are authoritative.
+        # Hydrate only an empty profile during migration to a fresh store.
+        for table, layout in target_tables.items():
+            if 'profile' in layout['columns'] and destination.execute(
+                'SELECT 1 FROM ' + identifier(table) + ' WHERE profile=? LIMIT 1',
+                (scope['value'],)).fetchone():
+                return None
+    return {'connection': destination, 'kind': kind, 'scope': scope,
+            'tables': target_tables, 'plans': plans}
+
+
+def apply_restore(plan):
+    connection, scope = plan['connection'], plan['scope']
+    for table, layout in plan['tables'].items():
+        if scope['column'] in layout['columns']:
+            connection.execute('DELETE FROM ' + identifier(table) + ' WHERE '
+                               + identifier(scope['column']) + '=?', (scope['value'],))
+    for table in plan['plans']:
+        names, rows = list(table['columns']), table['rows']
+        counter = table['counter']
+        if counter and table['scoped'] and rows:
+            index = names.index(counter)
+            # A fresh destination may have allocated the same surrogate IDs to
+            # another session. Rebase the whole source table in original order,
+            # rather than corrupting that session or reversing version order.
+            collision = False
+            for start in range(0, len(rows), 500):
+                ids = [row[index] for row in rows[start:start+500]]
+                query = 'SELECT 1 FROM ' + identifier(table['table']) + ' WHERE '
+                query += identifier(counter) + ' IN (' + ','.join('?' for _ in ids) + ') LIMIT 1'
+                if connection.execute(query, ids).fetchone():
+                    collision = True
+                    break
+            if collision:
+                names.pop(index)
+                rows = [row[:index] + row[index+1:] for row in rows]
+        if rows:
+            verb = 'INSERT INTO ' if table['scoped'] else 'INSERT OR IGNORE INTO '
+            query = verb + identifier(table['table']) + ' (' + ','.join(map(identifier, names)) + ')'
+            query += ' VALUES (' + ','.join('?' for _ in names) + ')'
+            connection.executemany(query, rows)
+
+
+def restore_databases(plans):
+    """Rollback all store writes on validation/application errors."""
+    plans = [plan for plan in plans if plan is not None]
+    savepoints = []
+    try:
+        for plan in plans:
+            name = 'checkpoint_restore_' + uuid.uuid4().hex
+            plan['connection'].execute('SAVEPOINT ' + name)
+            savepoints.append((plan['connection'], name))
+        for plan in plans:
+            apply_restore(plan)
+    except BaseException:
+        for connection, name in reversed(savepoints):
+            connection.execute('ROLLBACK TO ' + name)
+            connection.execute('RELEASE ' + name)
+        raise
+    else:
+        for connection, name in reversed(savepoints):
+            connection.execute('RELEASE ' + name)
 
 
 def digest(path):
@@ -135,12 +329,43 @@ def decode(value, config):
 def assert_idle(session):
     if session.closed:
         raise ValueError('Checkpoint requires an open session')
-    running = [v for v in (session.runner, session.inflight,
+    running = [v for v in (session.runner, session.inflight, session.window_review,
         session.transcription.runner if session.transcription else None) if v and not v.done()]
     if running or any(j['status'] in {'queued', 'running'} for j in session.jobs.values()):
         raise ValueError('Checkpoint requires idle inference and tools; settle the session first')
     if session.transcription and session.transcription.queue:
         raise ValueError('Checkpoint requires an empty ASR queue')
+
+
+async def prepare_save(session, *, wait=False, timeout=None):
+    """Defer periodic saves, or finish current work for a pause/final save.
+
+    Waiting never acknowledges speech or supplies a new observation. Completed
+    tools remain passive until the caller supplies its next external input.
+    """
+    if session.closed:
+        raise ValueError('Checkpoint requires an open session')
+    try:
+        assert_idle(session)
+        return True
+    except ValueError:
+        if not wait:
+            session.trace.emit('checkpoint_deferred', reason='asynchronous_work_pending',
+                               video_time=session.video_time)
+            return False
+    try:
+        async with asyncio.timeout(timeout):
+            while True:
+                pending = [job.get('future') for job in session.jobs.values()]
+                pending += [session.runner, session.inflight, session.window_review,
+                            session.transcription.runner if session.transcription else None]
+                pending = {future for future in pending if future and not future.done()}
+                if not pending:
+                    assert_idle(session)
+                    return True
+                await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+    except TimeoutError:
+        raise TimeoutError('Checkpoint asynchronous work exceeded the remaining inference budget') from None
 
 
 def databases(session):
@@ -149,11 +374,37 @@ def databases(session):
                              'profile': getattr(session.profiles, 'db', None)}.items() if v is not None}
 
 
+@contextmanager
+def pointer_lock(path):
+    """Serialize publication/cleanup of the same logical pointer across writers."""
+    with path.with_name('.' + path.name + '.lock').open('a') as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
 def save(session, path, progress=None):
     assert_idle(session)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    name = 'snapshot-' + uuid.uuid4().hex
+    with pointer_lock(path):
+        return save_locked(session, path, progress)
+
+
+def save_locked(session, path, progress=None):
+    previous = None
+    if path.exists():
+        try:
+            pointer = json.loads(path.read_text())
+            value = pointer.get('snapshot') if isinstance(pointer, dict) else None
+            if isinstance(value, str) and Path(value).name == value:
+                previous = value
+        except (ValueError, OSError):
+            pass
+    owner = hashlib.sha256(path.name.encode()).hexdigest()[:24]
+    name = 'snapshot-' + owner + '-' + uuid.uuid4().hex
     staging = path.parent / ('.' + name)
     staging.mkdir()
     try:
@@ -162,13 +413,16 @@ def save(session, path, progress=None):
             target = staging / (kind + '.sqlite')
             with closing(sqlite3.connect(target)) as destination:
                 connection.backup(destination)
+                prune_snapshot(destination, kind, database_scope(session, kind))
             with target.open('rb') as stream:
                 os.fsync(stream.fileno())
-            files[kind] = {'file': target.name, 'sha256': digest(target)}
+            files[kind] = {'file': target.name, 'sha256': digest(target),
+                           'scope': database_scope(session, kind)}
         fields = {k: getattr(session, k) for k in FIELDS}
         fields['jobs'] = {k: {n: v for n, v in j.items() if n != 'future'} for k, j in session.jobs.items()}
         fields['memory_schedule'] = vars(session.memory_schedule)
         fields['capture_clock'] = vars(session.capture_clock)
+        fields['rgb_filter_state'] = session.rgb_filter.state()
         fields['transcription'] = {k: getattr(session.transcription, k) for k in ASR_FIELDS} if session.transcription else None
         state = {'format': FORMAT, 'protocol_version': PROTOCOL_VERSION,
             'session_id': session.id, 'config': vars(session.config),
@@ -198,11 +452,10 @@ def save(session, path, progress=None):
         write_json(staging / 'state.json', state)
         published = path.parent / name
         staging.rename(published)
-        write_json(path, {'format': FORMAT, 'snapshot': name, 'state_sha256': digest(published / 'state.json')})
+        write_json(path, {'format': FORMAT, 'snapshot': name, 'owner': owner,
+                          'state_sha256': digest(published / 'state.json')})
         # A previously committed generation remains available during every write.
-        generations = sorted(path.parent.glob('snapshot-*'), key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in generations[2:]:
-            shutil.rmtree(old)
+        clean_generations(path, owner, name, previous)
         return {'path': str(path.resolve()), 'video_time': session.video_time,
                 'turn_count': session.turn_count, 'progress': progress or {}}
     except BaseException:
@@ -241,16 +494,29 @@ def restore(session, path):
     destinations = databases(session)
     if set(destinations) != set(state['databases']):
         raise ValueError('Resume requires the same memory/profile stores')
+    schedule, clock, asr = (fields.pop(k) for k in ('memory_schedule', 'capture_clock', 'transcription'))
+    rgb_state = fields.pop('rgb_filter_state', None)
+    if rgb_state is None and session.config.rgb_filter_enabled:
+        raise ValueError('RGB filtering requires a checkpoint containing selector state')
+    if rgb_state is not None:
+        # Validate before applying either database restore plan.
+        from .rgb_filter import RGBFrameFilter
+        restored_filter = RGBFrameFilter(session.rgb_filter.config)
+        restored_filter.restore(rgb_state)
+    if bool(asr is not None) != bool(session.transcription):
+        raise ValueError('Resume requires the same ASR setting')
+    plans = []
     for kind, entry in state['databases'].items():
         with closing(sqlite3.connect('file:' + str(folder / entry['file']) + '?mode=ro', uri=True)) as source:
-            source.backup(destinations[kind])
-    schedule, clock, asr = (fields.pop(k) for k in ('memory_schedule', 'capture_clock', 'transcription'))
+            plans.append(prepare_restore(source, destinations[kind], kind,
+                                         database_scope(session, kind), entry))
+    restore_databases(plans)
     for key, value in fields.items():
         setattr(session, key, value)
     session.memory_schedule.__dict__.update(schedule)
     session.capture_clock.__dict__.update(clock)
-    if bool(asr is not None) != bool(session.transcription):
-        raise ValueError('Resume requires the same ASR setting')
+    if rgb_state is not None:
+        session.rgb_filter = restored_filter
     if asr is not None:
         for key, value in asr.items():
             setattr(session.transcription, key, value)

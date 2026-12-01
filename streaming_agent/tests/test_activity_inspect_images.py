@@ -142,22 +142,23 @@ class ExtraImageRuntimeTests(unittest.IsolatedAsyncioTestCase):
             old=[scene(i) for i in range(256)]
             workers.memory.commit_activity_patches('s',[{'id':'a1','activity':'I cook'}],old,old,255,'old')
             def respond(data,n):
-                fresh=[u for u in data['user_inputs'] if not u['processed']]
-                if fresh:
-                    user=fresh[-1];tid='T'+user['id'][1:]
-                    ranges=([(0,95),(96,191)] if user['text']=='first' else
-                            [(192,255)] if user['text']=='second' else [(0,127)])
+                ranges={1:(0,95),2:(96,191),4:(192,255),9:(0,127)}
+                if n in ranges:
+                    left,right=ranges[n]
                     at=data['observation_cutoff']
-                    tools=[{'name':'memory_inspect','arguments':{'activity_id':'a1','limit':128,
-                        'time':{'relative':{'start_ago':f'PT{int(at-left)}S','end_ago':f'PT{int(at-right)}S'}}}}
-                        for left,right in ranges]
-                    if user['text']=='second':
-                        tools.append({'name':'image_crop','arguments':{'frame_id':'f0','bbox_1000':[100,100,900,900]}})
-                    return output(tasks=[{'op':'add','task_id':tid,'text':user['text'],'mode':'question'}],tools=tools)
-                active=[t for t in data['tasks'] if t.get('status')=='active']
-                pending=[j for j in data['jobs'] if j.get('kind')=='memory_inspect' and j['status'] in {'queued','running'}]
-                if active and not pending:
-                    return output(speech='Done',tasks=[{'op':'terminate','task_id':active[0]['id']}])
+                    tasks=[]
+                    if n in {1,4,9}:
+                        user=next(u for u in data['user_inputs'] if not u['processed'])
+                        tasks=[{'op':'add','task_id':'T'+user['id'][1:],'text':user['text'],'mode':'question'}]
+                    return output(tasks=tasks,tools=[{'name':'memory_inspect','arguments':{
+                        'activity_id':'a1','limit':128,'time':{'relative':{
+                            'start_ago':f'PT{int(at-left)}S','end_ago':f'PT{int(at-right)}S'}}}}])
+                if n==5:
+                    return output(tools=[{'name':'image_crop','arguments':{
+                        'frame_id':'f0','bbox_1000':[100,100,900,900]}}])
+                if n in {3,6,10}:
+                    tid={3:'T1',6:'T2',10:'T3'}[n]
+                    return output(speech='Done',focus=[tid],tasks=[{'op':'terminate','task_id':tid}])
                 return output()
             model=Model(respond);session=Session('s',model,workers,root/'trace',cfg)
             session.frame_hashes.update({row['id']:(row['ts'],row['sha256'])
@@ -172,6 +173,12 @@ class ExtraImageRuntimeTests(unittest.IsolatedAsyncioTestCase):
             try:
                 self.assertEqual(session._context_capacity(),132)
                 await session.submit(frame=frame(300),text='first');await settle()
+                self.assertEqual(len(model.calls),1)
+                # Explicit ticks consume completed tools without spending camera capacity.
+                await session.submit(video_time=300);await settle()
+                self.assertEqual(len(model.calls),2)
+                await session.submit(video_time=300);await settle()
+                self.assertEqual(len(model.calls),3)
                 self.assertEqual(len(session.prompt.frame_ids()),129)
                 self.assertEqual(len(session.memory_schedule.pending),1)
                 self.assertEqual(session.model_calls['memory'],0)
@@ -179,6 +186,11 @@ class ExtraImageRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(reads),2)
                 self.assertEqual(sum(len(j.get('deferred_image_ids',[])) for j in reads),64)
                 await session.submit(frame=frame(301),text='second');await settle()
+                self.assertEqual(len(model.calls),4)
+                await session.submit(video_time=301);await settle()
+                self.assertEqual(len(model.calls),5)
+                await session.submit(video_time=301);await settle()
+                self.assertEqual(len(model.calls),6)
                 self.assertEqual(len(session.prompt.frame_ids()),130)
                 last=[j for j in session.jobs.values() if j['kind']=='memory_inspect'][-1]
                 self.assertEqual(len(last['deferred_image_ids']),64)
@@ -189,6 +201,9 @@ class ExtraImageRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(session.model_calls['memory'],1)
                 self.assertEqual(session.prompt.frame_ids(),set())
                 await session.submit(frame=frame(304),text='third');await settle()
+                self.assertEqual(len(model.calls),9)
+                await session.submit(video_time=304);await settle()
+                self.assertEqual(len(model.calls),10)
                 self.assertEqual(len(session.prompt.frame_ids()),129)
                 last=[j for j in session.jobs.values() if j['kind']=='memory_inspect'][-1]
                 self.assertEqual(last.get('deferred_image_ids',[]),[])

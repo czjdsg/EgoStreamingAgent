@@ -59,7 +59,7 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
     async def test_every_standing_mode_can_answer_at_registration(self):
         for mode in MODES:
             with self.subTest(mode=mode):
-                session, _ = self.make(lambda d, n: output(tasks=[add(mode=mode)], speech='Useful now'))
+                session, _ = self.make(lambda d, n: output(tasks=[add(mode=mode)], speech='Useful now', focus=['T1']))
                 await session.submit(text='Help me', frame=frame(0))
                 self.assertEqual(session.last_decision['status'], 'ok')
                 self.assertEqual(session.jobs['reply_1']['result']['text'], 'Useful now')
@@ -72,7 +72,7 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
         for mode in MODES:
             with self.subTest(mode=mode):
                 def respond(data, n):
-                    return output(tasks=[add(mode=mode)] if n == 1 else [], speech=f'Observation {n}')
+                    return output(tasks=[add(mode=mode)] if n == 1 else [], speech=f'Observation {n}', focus=['T1'])
                 session, model = self.make(respond)
                 for t in range(3):
                     await session.submit(text='Help' if t == 0 else None, frame=frame(t))
@@ -89,7 +89,7 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
         def respond(data, n):
             if n == 1:
                 return output(tasks=[add(mode='watch_repeat')])
-            return output(speech='Now it happened') if n == 3 else output()
+            return output(speech='Now it happened', focus=['T1']) if n == 3 else output()
         session, model = self.make(respond)
         await session.submit(text='Watch', frame=frame(0))
         await session.submit(frame=frame(1))
@@ -109,7 +109,7 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
                 def respond(data, n):
                     if n == 1:
                         return output(tasks=[add(mode='watch_repeat')], tools=[{'name': kind, 'arguments': arguments}])
-                    return output(speech='Confirmed')
+                    return output(speech='Confirmed', focus=['T1'])
                 session, _ = self.make(respond, workers)
                 await session.submit(text='Watch', frame=frame(0))
                 await until(lambda: session.jobs['tool_1']['status'] == 'running' or session.last_decision.get('status') != 'ok')
@@ -119,7 +119,11 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(session.jobs['tool_1']['event_id'], pending['id'])
                 gate.set()
                 await session.wait_idle()
-                self.assertEqual(session.jobs['reply_1']['event_ids']['T1'], pending['id'])
+                self.assertNotIn('reply_1',session.jobs)
+                await session.submit(frame=frame(1))
+                self.assertNotEqual(session.jobs['reply_1']['event_ids']['T1'], pending['id'])
+                self.assertEqual(session.jobs['reply_1']['video_time'],1)
+                self.assertEqual(session.jobs['tool_1']['video_time'],0,'in-flight evidence keeps its original cutoff')
                 await session.acknowledge('reply_1')
                 self.assertIsNone(session.instructions['T1']['pending'])
 
@@ -127,21 +131,22 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
         def respond(data, n):
             if n == 1:
                 return output(tasks=[add(mode='watch_repeat')], tools=[call()])
-            return output() if n == 2 else output(speech='Useful later')
+            return output() if n == 2 else output(speech='Useful later', focus=['T1'])
         session, _ = self.make(respond)
         await session.submit(text='Watch', frame=frame(0))
         await session.wait_idle()
+        await session.submit(frame=frame(1))
         self.assertIsNone(session.instructions['T1']['pending'])
         await session.submit(frame=frame(5))
         self.assertEqual(session.jobs['reply_1']['video_time'], 5)
 
     async def test_focus_selects_one_reply_while_other_task_runs_a_tool(self):
         workers = Workers(); gate = workers.gates['delegate'] = asyncio.Event()
-        first = output(tasks=[add('T1', mode='watch_repeat'), add('T2', mode='guidance'),
-            {'op': 'focus', 'task_id': 'T1'}], speech='T1 update',
+        first = output(tasks=[add('T1', mode='watch_repeat'), add('T2', mode='guidance')],
+            speech='T1 update', focus=['T1'],
             tools=[call(task='T2')])
         def respond(data, n):
-            return copy.deepcopy(first) if n == 1 else output(speech='T2 evidence', tasks=[{'op': 'focus', 'task_id': 'T2'}])
+            return copy.deepcopy(first) if n == 1 else output(speech='T2 evidence', focus=['T2'])
         session, _ = self.make(respond, workers)
         await session.submit(text='Watch both tasks', frame=frame(0))
         await until(lambda: session.jobs['tool_1']['status'] == 'running')
@@ -150,28 +155,32 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
         await session.acknowledge('reply_1')
         self.assertIsNone(session.instructions['T1']['pending'])
         self.assertIsNotNone(session.instructions['T2']['pending'])
-        gate.set(); await session.wait_idle()
+        gate.set(); await until(lambda:session.jobs['tool_1']['status']=='completed')
+        self.assertNotIn('reply_2',session.jobs)
+        await session.submit(frame=frame(1))
         self.assertEqual(session.jobs['reply_2']['task_revisions'], {'T2': 1})
 
     async def test_reply_and_tool_for_same_task_retain_pending_until_tool_finishes(self):
         workers = Workers(); gate = workers.gates['delegate'] = asyncio.Event()
         def respond(data, n):
             if n == 1:
-                return output(tasks=[add(mode='guidance')], speech='Initial update', tools=[call()])
-            return output(speech='After evidence')
+                return output(tasks=[add(mode='guidance')], speech='Initial update', focus=['T1'], tools=[call()])
+            return output(speech='After evidence', focus=['T1'])
         session, _ = self.make(respond, workers)
         await session.submit(text='Help', frame=frame(0))
         await until(lambda: session.jobs['tool_1']['status'] == 'running')
         await session.acknowledge('reply_1')
         self.assertIsNotNone(session.instructions['T1']['pending'])
         gate.set(); await session.wait_idle()
-        self.assertEqual(session.jobs['reply_2']['video_time'], 0)
+        self.assertNotIn('reply_2',session.jobs)
+        await session.submit(frame=frame(1))
+        self.assertEqual(session.jobs['reply_2']['video_time'], 1)
         await session.acknowledge('reply_2')
         self.assertIsNone(session.instructions['T1']['pending'])
 
     async def test_one_shot_explicit_termination_still_waits_for_delivery(self):
         session, _ = self.make(lambda d, n: output(tasks=[add(mode='watch_once'),
-            {'op': 'terminate', 'task_id': 'T1'}], speech='Done'))
+            {'op': 'terminate', 'task_id': 'T1'}], speech='Done', focus=['T1']))
         await session.submit(text='Alert once', frame=frame(0))
         self.assertEqual(session.instructions['T1']['status'], 'active')
         await session.acknowledge('reply_1')
@@ -180,10 +189,10 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
     async def test_wait_for_user_and_user_resume(self):
         def respond(data, n):
             if n == 1:
-                return output(tasks=[add(mode='guidance'), {'op': 'wait_for_user', 'task_id': 'T1'}], speech='Which object?')
+                return output(tasks=[add(mode='guidance'), {'op': 'wait_for_user', 'task_id': 'T1'}], speech='Which object?', focus=['T1'])
             if n == 2:
                 return output()
-            return output(tasks=[{'op': 'resume', 'task_id': 'T1'}], speech='Continuing with the red cup')
+            return output(tasks=[{'op': 'resume', 'task_id': 'T1'}], speech='Continuing with the red cup', focus=['T1'])
         session, _ = self.make(respond)
         await session.submit(text='Help', frame=frame(0)); await session.acknowledge('reply_1')
         self.assertEqual(session.instructions['T1']['status'], 'waiting_for_user')
@@ -194,7 +203,7 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.jobs['reply_2']['video_time'], 2)
 
     async def test_scene_can_create_an_autonomous_task_without_forging_user_input(self):
-        session, _ = self.make(lambda d, n: output(tasks=[add(mode='guidance')], speech='Unrequested'))
+        session, _ = self.make(lambda d, n: output(tasks=[add(mode='guidance')], speech='Unrequested', focus=['T1']))
         await session.submit(frame=frame(0))
         self.assertEqual(session.last_decision['status'], 'ok')
         task = session.instructions['T1']
@@ -254,7 +263,7 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
         def respond(data, n):
             if n == 1:
                 return output(tasks=[add(text='Watch the cup', mode='watch_repeat')])
-            return output(tasks=[{'op':'update','task_id':'T1','text':'The cup is lifted; track where it is set down','mode':'watch_repeat'}], speech='Tracking its new position')
+            return output(tasks=[{'op':'update','task_id':'T1','text':'The cup is lifted; track where it is set down','mode':'watch_repeat'}], speech='Tracking its new position', focus=['T1'])
         session, _ = self.make(respond)
         await session.submit(text='Watch the cup', frame=frame(0))
         await session.submit(frame=frame(1))
@@ -277,7 +286,7 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
         def respond(data, n):
             if n == 1:return output(tasks=[add(mode='guidance')])
             return output(tasks=[{'op':'update','task_id':'T1','text':'Refined goal','mode':'guidance'},
-                {'op':'pause','task_id':'T1'}, {'op':'resume','task_id':'T1'}],speech='Continuing the refined goal')
+                {'op':'pause','task_id':'T1'}, {'op':'resume','task_id':'T1'}],speech='Continuing the refined goal', focus=['T1'])
         session, _ = self.make(respond)
         await session.submit(frame=frame(0)); await session.submit(frame=frame(1))
         self.assertEqual(session.instructions['T1']['revision'],4)
@@ -287,7 +296,7 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
     async def test_new_user_question_preserves_an_unrelated_queued_reply(self):
         def respond(data, n):
             tid='T'+str(n)
-            return output(tasks=[add(tid, mode='question'), {'op':'terminate','task_id':tid}],speech='Answer '+str(n))
+            return output(tasks=[add(tid, mode='question'), {'op':'terminate','task_id':tid}],speech='Answer '+str(n), focus=[tid])
         session, model = self.make(respond)
         await session.submit(text='First question',frame=frame(0))
         await session.submit(text='Second independent question',frame=frame(1))
@@ -298,7 +307,7 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t['status'] for t in session.instructions.values()],['completed','completed'])
 
     async def test_standing_task_can_report_new_information_before_old_reply_is_delivered(self):
-        session, model = self.make(lambda d,n: output(tasks=[add(mode='watch_repeat')] if n==1 else [],speech='Update '+str(n)))
+        session, model = self.make(lambda d,n: output(tasks=[add(mode='watch_repeat')] if n==1 else [],speech='Update '+str(n), focus=['T1']))
         await session.submit(frame=frame(0)); await session.submit(frame=frame(1))
         self.assertEqual(len(model.calls),2)
         self.assertEqual(session.jobs['reply_1']['video_time'],0)
@@ -314,18 +323,18 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
         from streaming_agent.action_binding import bind_actions
         direct=bind_actions(session,output(speech='The stove is smoking'),data,snapshot)
         session._prepare(direct,snapshot,data)
-        work=output(tasks=[add(mode='guidance'),{'op':'terminate','task_id':'T1'}],speech='The stove is off now')
+        work=output(tasks=[add(mode='guidance'),{'op':'terminate','task_id':'T1'}],speech='The stove is off now', focus=['T1'])
         bound=bind_actions(session,work,data,snapshot)
         prepared=session._prepare(bound,snapshot,data)
         self.assertEqual(prepared[0]['T1']['status'],'active')
 
     def test_speech_has_no_hidden_character_cap(self):
-        self.assertEqual(validate({'speech':'x'*7000})['speech'],'x'*7000)
+        self.assertEqual(validate({'speech':{'text':'x'*7000,'focus':[]}})['speech']['text'],'x'*7000)
         self.assertEqual(validate({'tasks':[add(text='x'*9000,mode='guidance')]})['tasks'][0]['text'],'x'*9000)
 
     async def test_bad_tool_arguments_do_not_veto_speech_or_task_completion(self):
         first=output(tasks=[add(mode='question'), {'op':'terminate','task_id':'T1'}],
-            speech='The cup is on the table',tools=[{'name':'image_crop','arguments':{'frame_id':'f0'}}])
+            speech='The cup is on the table', focus=['T1'],tools=[{'name':'image_crop','arguments':{'frame_id':'f0'}}])
         session, _ = self.make(lambda d,n:copy.deepcopy(first) if n==1 else output())
         await session.submit(frame=frame(0));await session.wait_idle()
         self.assertEqual(session.jobs['tool_1']['status'],'failed')
@@ -337,7 +346,7 @@ class DirectReplyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_speech_for_one_task_can_accompany_termination_of_another(self):
         first=output(tasks=[add('T1',mode='watch_repeat'),add('T2',mode='guidance'),
-            {'op':'terminate','task_id':'T1'},{'op':'focus','task_id':'T2'}],speech='Update for T2')
+            {'op':'terminate','task_id':'T1'}],speech='Update for T2',focus=['T2'])
         session, _ = self.make(lambda d,n:copy.deepcopy(first) if n==1 else output())
         await session.submit(frame=frame(0))
         self.assertEqual(session.instructions['T1']['status'],'completed')

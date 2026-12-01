@@ -41,7 +41,7 @@ class TaskToolIndependenceTests(unittest.IsolatedAsyncioTestCase):
                         gate = workers.gates[kind] = asyncio.Event()
                         tool = call() if kind == 'delegate' else {'name': kind, 'arguments': {'query': 'earlier cup'}}
                         first = output(tasks=[copy.deepcopy(CHOICE), {'op': op, 'task_id': 'T1'}],
-                            speech='B' if speaking else '', tools=[tool])
+                            speech='B' if speaking else '', focus=['T1'] if speaking else [], tools=[tool])
                         model = Model(lambda d, n: copy.deepcopy(first) if n == 1 else output())
                         session = self.make(model, workers)
                         await session.submit(text=QUESTION, frame=frame(0))
@@ -57,6 +57,8 @@ class TaskToolIndependenceTests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(await session.wait_idle())
                         self.assertEqual(session.jobs['tool_1']['status'], 'completed')
                         self.assertEqual(session.instructions['T1']['status'], expected)
+                        self.assertEqual(len(model.calls),1,'tool completion must wait for an external observation')
+                        await session.submit(frame=frame(1))
                         self.assertTrue(any(j['id'] == 'tool_1' and j.get('status') == 'completed'
                             for messages in model.calls[1:] for j in observation(messages).get('jobs', [])))
                         self.assertFalse(any(e['event'] == 'protocol_error' for e in session.trace.events))
@@ -70,12 +72,12 @@ class TaskToolIndependenceTests(unittest.IsolatedAsyncioTestCase):
             if n == 1:
                 return output(tasks=[copy.deepcopy(CHOICE)], tools=[call()])
             if n == 2:
-                return output(speech='B', tasks=[{'op': 'terminate', 'task_id': 'T1'}])
+                return output(speech='B', focus=['T1'], tasks=[{'op': 'terminate', 'task_id': 'T1'}])
             return output()
         model = Model(respond); session = self.make(model, workers)
         await session.submit(text=QUESTION, frame=frame(0))
         await until(lambda: session.jobs['tool_1']['status'] == 'running')
-        session._queue('agenda', 'T1')
+        await session.submit(frame=frame(1))
         await until(lambda: 'reply_1' in session.jobs or bool(session.skipped_turns))
         self.assertIn('reply_1', session.jobs, session.last_decision)
         await session.acknowledge('reply_1')
@@ -85,7 +87,7 @@ class TaskToolIndependenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.jobs['tool_1']['status'], 'completed')
 
     async def test_original_image_crop_executes_after_termination_delivery(self):
-        first = output(tasks=[copy.deepcopy(CHOICE), {'op': 'terminate', 'task_id': 'T1'}], speech='B',
+        first = output(tasks=[copy.deepcopy(CHOICE), {'op': 'terminate', 'task_id': 'T1'}], speech='B', focus=['T1'],
             tools=[{'name': 'image_crop', 'arguments': {'frame_id': 'f0', 'bbox_1000': [0, 0, 1000, 1000]}}])
         session = self.make(Model(lambda d, n: copy.deepcopy(first) if n == 1 else output()))
         for _ in range(session.config.background_concurrency):
@@ -108,7 +110,7 @@ class TaskToolIndependenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_unscoped_tool_for_multiple_tasks_does_not_block_one_task(self):
         workers = Workers(); gate = workers.gates['memory_retrieve'] = asyncio.Event()
         first = output(tasks=[copy.deepcopy(CHOICE), {'op': 'add', 'task_id': 'T2', 'mode': 'question', 'text': 'Another question'},
-            {'op': 'terminate', 'task_id': 'T1'}], speech='B',
+            {'op': 'terminate', 'task_id': 'T1'}], speech='B', focus=['T1'],
             tools=[{'name': 'memory_retrieve', 'arguments': {'query': 'other evidence'}}])
         model = Model(lambda d, n: copy.deepcopy(first) if n == 1 else output())
         session = self.make(model, workers)
@@ -124,7 +126,7 @@ class TaskToolIndependenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_queued_reply_delivery_remains_consistent_but_asr_does_not_gate_completion(self):
         for pending in ['delivery', 'transcription']:
             with self.subTest(pending=pending):
-                first = output(tasks=[copy.deepcopy(CHOICE)], speech='B' if pending == 'delivery' else '')
+                first = output(tasks=[copy.deepcopy(CHOICE)], speech='B' if pending == 'delivery' else '',focus=['T1'] if pending == 'delivery' else [])
                 session = self.make(Model(lambda d, n: copy.deepcopy(first) if n == 1 else output()))
                 await session.submit(text=QUESTION, frame=frame(0))
                 data, snapshot, _ = session._build('agenda', 'T1')
@@ -149,7 +151,7 @@ class TaskToolIndependenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.instructions['T1']['status'], 'cancelled')
 
     async def test_closed_task_tool_result_survives_checkpoint_and_can_be_read(self):
-        first = output(tasks=[copy.deepcopy(CHOICE), {'op': 'terminate', 'task_id': 'T1'}], speech='B', tools=[call()])
+        first = output(tasks=[copy.deepcopy(CHOICE), {'op': 'terminate', 'task_id': 'T1'}], speech='B', focus=['T1'], tools=[call()])
         session = self.make(Model(lambda d, n: copy.deepcopy(first) if n == 1 else output()))
         await session.submit(text=QUESTION, frame=frame(0))
         await until(lambda: session.jobs.get('tool_1', {}).get('status') == 'completed')

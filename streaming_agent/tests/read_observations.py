@@ -121,7 +121,7 @@ def read_context(messages):
         for key in ("pending", "failed"):
             if key in data.get("audio", {}):
                 audio[key] = data["audio"][key]
-        for row in data.get("memory", []):
+        for row in data.get("profiles", data.get("memory", [])):
             if row.get("value") is None:
                 memory.pop(row["key"], None)
             else:
@@ -158,7 +158,8 @@ def read_context(messages):
         "available_frame_ids": frames,
         **{
             k: copy.deepcopy(latest[k])
-            for k in ("memory_update", "memory_state", "new_frames")
+            for k in ("memory_update", "memory_state", "review_range", "recorded_activity",
+                      "new_frames", "end_of_stream")
             if k in latest
         },
         "profile_memory": {

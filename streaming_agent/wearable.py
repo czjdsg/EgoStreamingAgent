@@ -33,9 +33,9 @@ from .workers import Workers
 
 TASKS = ("egoproactive", "egoconv", "egolongqa")
 TASK_INSTRUCTIONS = {
-    "egoproactive": "Use one mode=guidance task with a new task_id for the initial request, even if it says remind/watch. Keep it active throughout the stream; do not terminate. Give brief, grounded next steps/corrections/warnings directly in speech only when useful; otherwise stay silent. Use your earlier replies to avoid repeated advice. Avoid generic tutorials and benchmark tags.",
-    "egoconv": "Register each arriving question as mode=question with a new task_id. Answer concisely using evidence through its cutoff and earlier dialogue; tool rounds may continue at that cutoff. Submit speech and terminate(task_id) in the SAME output; only that speech is scored. Never anticipate later questions or reference answers.",
-    "egolongqa": "Observe in order; stay silent with tasks empty before the question. Register it as mode=choice with a new task_id, retaining the question and ALL labeled options. Use current context and retrieve earlier evidence if needed, at the SAME cutoff. Submit only an option letter in speech plus terminate(task_id) in the SAME output; the first submission is final. No interim progress speech.",
+    "egoproactive": "Use one mode=guidance task with a new task_id for the initial request, even if it says remind/watch. Keep it active throughout the stream; do not terminate. Give brief, grounded next steps/corrections/warnings in speech.text with that task_id in speech.focus only when useful; otherwise stay silent. Use your earlier replies to avoid repeated advice. Avoid generic tutorials and benchmark tags.",
+    "egoconv": "Register each arriving question as mode=question with a new task_id. Answer concisely using evidence through the question's time and earlier dialogue. Call at most one tool per turn; consume its result in a later external observation, preserving the question's evidence cutoff. Submit speech.text with that task_id in speech.focus and terminate(task_id) in the SAME output; only that speech is scored. Never anticipate later questions or reference answers.",
+    "egolongqa": "Observe in order; stay silent with tasks empty before the question. Register it as mode=choice with a new task_id, retaining the question and ALL labeled options. Use current context and retrieve earlier evidence if needed. Call at most one tool per turn; consume its result in a later external observation, preserving the question's evidence cutoff. Submit only an option letter in speech.text with that task_id in speech.focus plus terminate(task_id) in the SAME output; the first submission is final. No interim progress speech.",
 }
 
 
@@ -51,6 +51,18 @@ def dump(path, value):
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
     temporary.replace(path)
+
+
+def sample_timeout(value):
+    if value.lower() in {"none", "unlimited", "off"}:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Use positive seconds or 'none'") from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("Use positive seconds or 'none'")
+    return seconds
 
 
 def validate_row(task, row):
@@ -275,37 +287,42 @@ def load_frames(root, steps):
     return frames
 
 
-async def settle(session, timeout, *, terminal_only=False, source_input_ids=None):
-    """Deliver actual foreground speech and drain tools; never fabricate silence on errors."""
-    deadline = time.monotonic() + timeout
+async def settle(session, timeout, *, terminal_only=False, source_input_ids=None,
+                 on_delivery=None):
+    """Deliver this foreground turn's speech while tools continue asynchronously."""
+    deadline = None if timeout is None else time.monotonic() + timeout
     utterances = []
     from .answer_selection import delivered_terminal_tasks,terminal_tasks
     locked=delivered_terminal_tasks(session)
     expected=set(source_input_ids) if source_input_ids is not None else None
     submitted=False
     for _ in range(session.config.max_result_turns + 2):
-        if not await session.wait_idle(max(0, deadline - time.monotonic())):
-            raise TimeoutError("Tools/foreground exceeded sample budget")
-        if session.last_decision and session.last_decision["status"] == "error":
-            raise HarnessError(
-                session.last_decision.get("error_code", "foreground_error"),
-                session.last_decision["error"],
-            )
+        remaining = None if deadline is None else max(0, deadline - time.monotonic())
+        if not await session.wait_idle(remaining, include_tools=False):
+            raise TimeoutError("Foreground exceeded sample budget")
         ready = [
             j
             for j in session.jobs.values()
             if j["kind"] == "answer" and j["status"] == "ready"
         ]
-        if not ready:
-            return utterances
         for reply in ready:
             targets=terminal_tasks(reply)
             count=not submitted and bool(targets-locked) and (
                 expected is None or bool(expected.intersection(reply.get('source_input_ids',()))))
             await session.acknowledge(reply["id"])
-            if not terminal_only or count:utterances.append(reply["result"]["text"])
+            if not terminal_only or count:
+                utterances.append(reply["result"]["text"])
+                if on_delivery is not None:
+                    await on_delivery(reply)
             if targets:locked.update(targets)
             if terminal_only and count:submitted=True
+        if session.last_decision and session.last_decision["status"] == "error":
+            raise HarnessError(
+                session.last_decision.get("error_code", "foreground_error"),
+                session.last_decision["error"],
+            )
+        if not ready:
+            return utterances
     raise RuntimeError("Delivery loop exceeded its budget")
 
 
@@ -423,11 +440,36 @@ async def run_case(
         interval_utterances = {
             i: [] for i in range(len(row.get("video_intervals", [])))
         }
+
+        def update_terminal_predictions():
+            from .answer_selection import first_submission
+            if task == 'egoconv':
+                for n, uid in enumerate(session.inputs):
+                    if n >= len(prediction['answers']):
+                        break
+                    submitted = first_submission(session, {uid})
+                    if submitted:
+                        prediction['answers'][n] = submitted['text'].strip()
+            elif task == 'egolongqa':
+                submitted = first_submission(session, set(session.inputs))
+                if submitted:
+                    answer = submitted['text'].strip()
+                    if len(answer) != 1 or answer not in 'ABCD':
+                        raise HarnessError('invalid_answer_format',
+                            'LongQA requires one option letter; no guessed answer extraction')
+                    prediction['mcq_answer'] = answer
+
+        def save_progress():
+            update_terminal_predictions()
+            report.update(session.skip_report())
+            dump(directory / 'prediction.json', prediction)
+            dump(directory / 'progress.json', report)
+
         for index, observation in enumerate(observations):
             skips_before = len(session.skipped_turns)
             frames = load_frames(root, observation["frames"])
-            remaining = timeout - report["inference_seconds"]
-            if remaining <= 0:
+            remaining = None if timeout is None else timeout - report["inference_seconds"]
+            if remaining is not None and remaining <= 0:
                 raise TimeoutError("Per-sample inference budget exhausted")
             call_start = time.monotonic()
             try:
@@ -438,10 +480,11 @@ async def run_case(
                         text=observation["text"],
                         video_time=observation["video_time"],
                         request_id=f"batch-{index}",
+                        end_of_stream=index == len(observations) - 1,
                     )
                     utterances = await settle(
                         session,
-                        remaining - (time.monotonic() - call_start),
+                        None if remaining is None else remaining - (time.monotonic() - call_start),
                         terminal_only=task in {'egoconv','egolongqa'},
                         source_input_ids=set(session.inputs)-before_inputs if observation['text'] is not None else None,
                     )
@@ -470,14 +513,6 @@ async def run_case(
                     )
                 else:
                     prediction["answers"].append(answer)
-            if task=='egoconv':
-                # A late tool round may finish an earlier question. Associate
-                # submissions by trusted input ID, never by the latest speech.
-                from .answer_selection import first_submission
-                for n,uid in enumerate(session.inputs):
-                    if n>=len(prediction['answers']):break
-                    submitted=first_submission(session,{uid})
-                    if submitted:prediction['answers'][n]=submitted['text'].strip()
             report["observations"].append(
                 {
                     "index": index,
@@ -492,9 +527,44 @@ async def run_case(
                     "elapsed_seconds": time.monotonic() - call_start,
                 }
             )
-            report.update(session.skip_report())
-            dump(directory / "prediction.json", prediction)
-            dump(directory / "progress.json", report)
+            save_progress()
+
+        tail_start = time.monotonic()
+        tail_base_turns = session.turn_count
+        inference_before_tail = report['inference_seconds']
+        remaining = None if timeout is None else timeout - inference_before_tail
+        report['tool_tail'] = {'status': 'running', 'rounds': 0, 'utterances': []}
+
+        async def persist_tail_delivery(reply):
+            text = reply['result']['text']
+            report['tool_tail']['utterances'].append(text)
+            if task == 'egoproactive':
+                last = len(row['video_intervals']) - 1
+                interval_utterances[last].append(text)
+                prediction['answers'][last] = '$interrupt$' + '\n'.join(interval_utterances[last])
+            report['inference_seconds'] = inference_before_tail + time.monotonic() - tail_start
+            save_progress()
+
+        async def finish_round(remaining):
+            report['tool_tail']['rounds'] = session.turn_count - tail_base_turns
+            try:
+                await settle(session, remaining,
+                    terminal_only=task in {'egoconv', 'egolongqa'},
+                    on_delivery=persist_tail_delivery)
+            finally:
+                report['inference_seconds'] = inference_before_tail + time.monotonic() - tail_start
+                save_progress()
+
+        try:
+            result = await session.finish_stream(timeout=remaining, on_round=finish_round)
+            report['tool_tail'].update(result)
+        except Exception as exc:
+            report['tool_tail'].update(status='failed', error=f'{type(exc).__name__}: {exc}')
+            raise
+        finally:
+            report['inference_seconds'] = inference_before_tail + time.monotonic() - tail_start
+            report['tool_tail']['elapsed_seconds'] = time.monotonic() - tail_start
+            save_progress()
         report["status"] = "completed"
     except Exception as exc:
         report.update(
@@ -687,7 +757,8 @@ def main():
         help="Whole-video sampling frequency (config sampling.fps, default 1). Independent of buffer size.",
     )
     parser.add_argument("--concurrency", type=int, default=8)
-    parser.add_argument("--sample-timeout", type=float, default=300)
+    parser.add_argument("--sample-timeout", type=sample_timeout, default=300,
+                        help="Per-session inference budget in seconds; 'none' disables the aggregate deadline.")
     parser.add_argument("--visual-memory", choices=("on", "off"))
     parser.add_argument("--profile-memory", choices=("on", "off"))
     args = parser.parse_args()
@@ -695,7 +766,7 @@ def main():
         args.concurrency < 1
         or args.max_samples < 0
         or (args.input_buffer_frames is not None and args.input_buffer_frames < 1)
-        or args.sample_timeout <= 0
+        or (args.sample_timeout is not None and args.sample_timeout <= 0)
         or (
             args.sample_fps is not None
             and (not math.isfinite(args.sample_fps) or args.sample_fps <= 0)

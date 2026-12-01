@@ -15,7 +15,7 @@ from .fixtures_react import Model,Workers,call,frame,output,say,until
 
 class SpeechToolSchemaTests(unittest.TestCase):
     def test_regular_focus_and_speech_tools_need_no_new_fields(self):
-        value={'speech':{'text':'A'},'tasks':[{'op':'focus','task_id':'T1'}],
+        value={'speech':{'text':'A','focus':['T1']},
                'tools':[{'name':'memory_retrieve','arguments':{'query':'cup'}}]}
         validate(value)
         with self.assertRaises(ContractError):
@@ -38,7 +38,7 @@ class SpeechToolExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_choice_answer_and_new_tool_are_both_committed(self):
         workers=Workers();gate=workers.gates['delegate']=asyncio.Event()
         model=Model(lambda d,n:output(tasks=[copy.deepcopy(CHOICE)],
-            speech=say('B'),tools=[call()]) if n==1 else output())
+            speech=say('B',tids=['T1']),tools=[call()]) if n==1 else output())
         s=self.session(model,workers)
         await s.submit(text=QUESTION,frame=frame(0))
         await until(lambda:'reply_1' in s.jobs or bool(s.skipped_turns))
@@ -74,21 +74,26 @@ class SpeechToolExecutionTests(unittest.IsolatedAsyncioTestCase):
         workers=RacingWorkers();holder={}
         async def respond(d,n):
             if n==1:return output(tasks=[copy.deepcopy(CHOICE)],
-                tools=[call(args={'instruction':'fast'}),call(args={'instruction':'slow'})])
-            if n==2:
+                tools=[call(args={'instruction':'fast'})])
+            if n==2:return output(tools=[call(args={'instruction':'slow'})])
+            if n==3:
                 if finish_during_inference:
                     workers.release.set()
                     await until(lambda:holder['s'].jobs['tool_2']['status']=='completed')
-                return output(speech=say('B'))
+                return output(speech=say('B',tids=['T1']))
             return output()
         model=Model(respond);s=self.session(model,workers);holder['s']=s
         await s.submit(text=QUESTION,frame=frame(0))
-        await until(lambda:'reply_1' in s.jobs or bool(s.skipped_turns))
+        await until(lambda:s.jobs['tool_1']['status']=='completed')
+        self.assertEqual(len(model.calls),1)
+        await s.submit(frame=frame(1))
+        await until(lambda:s.jobs['tool_2']['status']=='running')
+        await s.submit(frame=frame(2))
         self.assertIn('reply_1',s.jobs,s.last_decision)
-        received=observation(model.calls[1]).get('jobs',[])
+        received=observation(model.calls[2]).get('jobs',[])
         self.assertFalse(any(j['id']=='tool_2' and j.get('status')=='completed' for j in received))
         answer=next(e for e in s.trace.events if e['event']=='answer_ready')
-        self.assertEqual(answer['turn_id'],'r2')
+        self.assertEqual(answer['turn_id'],'r3')
         self.assertFalse(any(e['event']=='protocol_error' for e in s.trace.events))
         workers.release.set();await s.acknowledge('reply_1');await s.wait_idle()
 

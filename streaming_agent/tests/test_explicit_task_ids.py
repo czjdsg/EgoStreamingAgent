@@ -27,7 +27,7 @@ class ExplicitIDContractTests(unittest.TestCase):
             self.assertTrue(any(i['path'].endswith('task_id') for i in caught.exception.issues))
 
     def test_ids_can_be_declared_and_referenced_in_the_same_output(self):
-        value={'tasks':[add('question_cup'),finish('question_cup')],'speech':{'text':'A'}}
+        value={'tasks':[add('question_cup'),finish('question_cup')],'speech':{'text':'A','focus':['question_cup']}}
         self.assertEqual(validate(value)['tasks'],value['tasks'])
 
     def test_ids_have_the_existing_identifier_structure(self):
@@ -68,7 +68,7 @@ class ExplicitIDRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.sessions.append(s);return s
 
     async def test_custom_id_add_and_termination_use_one_call_and_finish_after_delivery(self):
-        raw={'speech':{'text':'Answer'},'tasks':[add('question_cup'),finish('question_cup')]}
+        raw={'speech':{'text':'Answer','focus':['question_cup']},'tasks':[add('question_cup'),finish('question_cup')]}
         original=copy.deepcopy(raw)
         s=self.make(lambda d,n:raw if n==1 else {})
         await s.submit(text='Question',frame=frame(0))
@@ -83,7 +83,7 @@ class ExplicitIDRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_two_new_tasks_can_terminate_only_the_named_one_immediately(self):
         s=self.make(lambda d,n:{'tasks':[add('task_a','First'),add('task_b','Second'),finish('task_b')],
-                               'speech':{'text':'Answer to second'}} if n==1 else {})
+                               'speech':{'text':'Answer to second','focus':['task_b']}} if n==1 else {})
         await s.submit(text='First and second questions',frame=frame(0))
         self.assertEqual(s.last_decision['status'],'ok',s.last_decision)
         self.assertEqual(s.jobs['reply_1']['task_revisions'],{'task_b':1})
@@ -95,7 +95,7 @@ class ExplicitIDRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_terminate_id_rejects_atomically_instead_of_guessing(self):
         s=self.make(lambda d,n:{'tasks':[add('task_a'),{'op':'terminate'}],
-                               'speech':{'text':'Answer'}})
+                               'speech':{'text':'Answer','focus':['task_a']}})
         await s.submit(text='Question',frame=frame(0));await s.wait_idle()
         self.assertEqual(s.last_decision['status'],'skipped')
         self.assertEqual(s.instructions,{})
@@ -108,32 +108,47 @@ class ExplicitIDRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('already exists',s.last_decision['error'])
 
     async def test_unknown_termination_id_never_falls_back_to_the_new_task(self):
-        s=self.make(lambda d,n:{'tasks':[add('task_a'),finish('task_b')],'speech':{'text':'Answer'}})
+        s=self.make(lambda d,n:{'tasks':[add('task_a'),finish('task_b')],'speech':{'text':'Answer','focus':['task_a']}})
         await s.submit(text='Question',frame=frame(0));await s.wait_idle()
         self.assertEqual(s.instructions,{})
         self.assertIn('Unknown task task_b',s.last_decision['error'])
 
     async def test_ended_ids_cannot_be_reused_for_another_add(self):
         s=self.make(lambda d,n:{'tasks':[add('task_a'),finish('task_a')],
-                               'speech':{'text':'Answer'}} if n==1 else {'tasks':[add('task_a','New question')]})
+                               'speech':{'text':'Answer','focus':['task_a']}} if n==1 else {'tasks':[add('task_a','New question')]})
         await s.submit(text='Question',frame=frame(0));await s.acknowledge('reply_1');await s.wait_idle()
         await s.submit(text='New question',frame=frame(1));await s.wait_idle()
         self.assertEqual(s.instructions['task_a']['status'],'completed')
         self.assertIn('already exists',s.last_decision['error'])
         self.assertEqual(len(s.instructions),1)
 
-    async def test_new_task_declaration_is_not_echoed_on_the_next_ordinary_observation(self):
-        s=self.make(lambda d,n:{'tasks':[add('watch_a','Watch the room','guidance')]} if n==1 else {})
-        await s.submit(text='Watch the room',frame=frame(0));await s.submit(frame=frame(1));await s.wait_idle()
-        data=json.loads(s.foreground.calls[-1][-1]['content'][0]['text'])
-        self.assertNotIn('tasks',data)
+    async def test_each_ordinary_observation_has_the_current_task_list_and_statuses(self):
+        responses = {
+            1: {'tasks': [add('watch_a', 'Watch the room', 'guidance'),
+                          add('watch_b', 'Watch the door', 'guidance')]},
+            3: {'tasks': [{'op': 'pause', 'task_id': 'watch_a'},
+                          {'op': 'cancel', 'task_id': 'watch_b'}]},
+        }
+        session = self.make(lambda data, turn: responses.get(turn, {}))
+        await session.submit(text='Watch the room and the door', frame=frame(0))
+        for time in range(1, 4):
+            await session.submit(frame=frame(time))
+        snapshots = [json.loads(call[-1]['content'][0]['text'])['tasks']
+                     for call in session.foreground.calls]
+        active = [
+            {'id': 'watch_a', 'text': 'Watch the room', 'mode': 'guidance', 'status': 'active', 'pending': []},
+            {'id': 'watch_b', 'text': 'Watch the door', 'mode': 'guidance', 'status': 'active', 'pending': []},
+        ]
+        self.assertEqual(snapshots, [[], active, active, [
+            {**active[0], 'status': 'paused'}, {'id': 'watch_b', 'status': 'cancelled'},
+        ]])
 
     async def test_checkpoint_preserves_model_ids_and_they_remain_usable(self):
         s=self.make(lambda d,n:{'tasks':[add('question_cup'),{'op':'wait_for_user','task_id':'question_cup'}]} if n==1 else {})
         await s.submit(text='Question',frame=frame(0));await s.wait_idle()
         path=Path(self.temp.name)/'checkpoint/latest.json';await s.save_checkpoint(path)
         resumed=self.make(lambda d,n:{'tasks':[{'op':'resume','task_id':'question_cup'},finish('question_cup')],
-                                     'speech':{'text':'Answer'}} if n==1 else {})
+                                     'speech':{'text':'Answer','focus':['question_cup']}} if n==1 else {})
         resumed.restore_checkpoint(path)
         self.assertEqual(list(resumed.instructions),['question_cup'])
         await resumed.submit(text='Continue',frame=frame(1));await resumed.wait_idle()

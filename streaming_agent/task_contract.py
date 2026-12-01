@@ -3,8 +3,8 @@
 import copy
 
 MODE_HELP = {
-    "question": "Answer the current question, using tools if needed; registration creates its pending event automatically.",
-    "choice": "Answer a question with provided options. Store the question in text and labeled alternatives in options; faithful paraphrasing is allowed. Registration creates its pending event automatically, like question.",
+    "question": "Answer the current question with explicit speech.focus when evidence suffices. If a tool is needed, consume its result in a later observation.",
+    "choice": "Answer a question with provided options. Store the question in text and labeled alternatives in options; faithful paraphrasing is allowed. Select the task explicitly in speech.focus when answering.",
     "guidance": "Keep helping as the stream changes. Reply directly when a useful next step, correction or warning is warranted; otherwise stay silent.",
     "watch_once": "Wait for one future condition, alert once, and terminate with that alert when the request is fulfilled.",
     "watch_repeat": "Reply directly on distinct occurrences of the requested condition. Use earlier replies to avoid repeated alerts for one continuing occurrence.",
@@ -26,29 +26,34 @@ Choose a new unique task_id; never reuse an ended ID.
 The request must be self-contained: preserve the question and answer requirements in text;
 choice also needs ALL labeled options. Faithful paraphrasing is allowed. Follow the required
 session mode, including when a guidance request says "remind me".
-- question/choice: one current answer; registration starts its processing automatically.
+- question/choice: one current answer; register the task and explicitly select speech.focus when ready.
+  A tool may finish while newer video arrives; use its returned evidence in a later observation.
 - guidance: ongoing help; reply directly when useful.
 - watch_once: alert on one future condition, then terminate when fulfilled.
 - watch_repeat/watch_until_cancel: reply directly on distinct occurrences. Neither ends automatically.
-Any active task may use speech or enabled tools directly. Use earlier replies and observations
+Any active task may use speech or an enabled tool directly. Use earlier replies and observations
 to avoid repeating unchanged information; silence leaves the task active.
 
 Task operations run in array order. When registering and completing work immediately, add,
-then terminate with the SAME task_id, and speech in the SAME response. For existing work, use its ID.
+then terminate with the SAME task_id, and include that ID in speech.focus in the SAME response.
+For existing work, explicitly include its ID in speech.focus when your reply answers it.
 terminate ends fulfilled work; wait_for_user waits for missing user information. Speech alone
 does neither. With speech, either transition takes effect after delivery; settle an already
 queued reply before silently ending its task. Tools and transcription run independently;
 judge whether the evidence you have is sufficient.
 Use update(text,mode,options if choice), cancel, pause or resume as your assessment requires;
 no new user message is needed. cancel abandons work. note records task progress,
-uncertainty or the next step. focus explicitly assigns speech to a task; otherwise an
-unambiguous task is inferred, or the reply remains standalone.
+uncertainty or the next step. There is no tasks.focus operation.
+speech={text,focus} is the only reply attribution: focus is an explicit array of one or
+several task IDs. Use focus:[] for ordinary chat or an independent reply with no registered
+task. Task additions, lifecycle operations and input focus hints never infer reply targets.
 Always give task_id on add and terminate; other operations may omit it only if unambiguous.
 The harness owns revisions and provenance; do not output revision/source_input_id/source_quote.
 
 Current task state:
-- pending=[{video_time:t}]: in-flight work uses evidence through t. Continue it in its focused
-  turn; the harness maintains this automatically when you speak or use task tools.
+- pending=[{video_time:t}]: work originated at t. Each in-flight tool retains its evidence
+  cutoff, while new video frames continue arriving. Continue the task in a later observation
+  using received results and current evidence; explicitly select speech.focus when replying.
 - pending=[]: no in-flight work. Reply or use tools whenever the task warrants it.
 - paused/waiting_for_user: resume/update when appropriate, respecting the user's intent.
   completed/cancelled: use a new ID for new work. Keep ongoing work active until fulfilled.
@@ -59,9 +64,13 @@ Current task state:
 
 Examples show shapes, not observations; use real facts and returned IDs:
 Immediate choice answer:
-{"speech":"B","tasks":[{"op":"add","task_id":"T1","text":"Where is the cup?","mode":"choice","options":{"A":"table","B":"shelf"}},{"op":"terminate","task_id":"T1"}]}
-Existing guidance as the only active task, with a useful intervention:
-{"speech":"Turn off the power before touching the wires."}
+{"speech":{"text":"B","focus":["T1"]},"tasks":[{"op":"add","task_id":"T1","text":"Where is the cup?","mode":"choice","options":{"A":"table","B":"shelf"}},{"op":"terminate","task_id":"T1"}]}
+Known guidance task Guide1, with a useful intervention:
+{"speech":{"text":"Turn off the power before touching the wires.","focus":["Guide1"]}}
+Independent chat with no task:
+{"speech":{"text":"Hello!","focus":[]}}
+One reply answering multiple active tasks:
+{"speech":{"text":"Both requested conditions are now visible.","focus":["Watch1","Watch2"]}}
 """
 )
 
@@ -103,17 +112,13 @@ def task_repair_state(tasks, jobs, *, cutoff, new_user_input_ids=(), focus=None)
             ops = ["note"]
             hint = "Task is inactive. Resume/update when appropriate based on observations, progress or user input, respecting the user's intent."
         elif related_ready:
-            ops = ["focus", "note"]
+            ops = ["note"]
             hint = "A reply for this task is queued for delivery. Avoid repeating it; new useful information and other tasks may still be handled. Settle its delivery before termination."
         else:
-            ops = ["focus", "note"]
+            ops = ["note"]
             ops.extend(["terminate", "wait_for_user"])
             if event:
-                hint = (
-                    "Work is pending. Continue with speech or tools at its video_time when available evidence suffices."
-                    if event["video_time"] == cutoff
-                    else "An older event is pending. Wait for its focused turn; do not answer it at the current cutoff."
-                )
+                hint = "Work is pending from an earlier observation. Keep watching new frames; consume returned tool results in a later observation and explicitly select speech.focus when replying. Tool evidence retains its original cutoff."
             else:
                 hint = "Task is active. Use speech or enabled tools directly when useful; otherwise stay silent. Avoid repeating unchanged information."
         if status not in {"completed", "cancelled"}:

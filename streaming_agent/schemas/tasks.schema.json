@@ -189,7 +189,6 @@
             "cancel",
             "pause",
             "resume",
-            "focus",
             "wait_for_user"
           ]
         },

@@ -173,7 +173,8 @@ class FocusedRetrievalRuntimeTests(unittest.IsolatedAsyncioTestCase):
                         entity=retrieval['entries'][0]['entities'][0]
                         value={'tools':[{'name':'memory_inspect','arguments':{'entity_id':entity['id'],'frame_id':entity['frame_ids'][0]}}]}
                     elif any('entity' in job['result'] for job in completed):
-                        value={'speech':'The cup was in the kitchen.','tasks':[{'op':'terminate','task_id':'T1'}]}
+                        value={'speech':{'text':'The cup was in the kitchen.','focus':['T1']},
+                               'tasks':[{'op':'terminate','task_id':'T1'}]}
                     else:value={}
                 return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(value)},'finish_reason':'stop'}]})
             client=ForegroundClient({'base_url':'http://model.invalid/v1','model':'test','output_format':'json_schema'})
@@ -183,6 +184,13 @@ class FocusedRetrievalRuntimeTests(unittest.IsolatedAsyncioTestCase):
             try:
                 await session.submit(frame=frame(130),text='Find the earlier cup')
                 self.assertTrue(await session.wait_idle(5))
+                self.assertEqual(len(calls),1)
+                await session.submit(frame=frame(131))
+                self.assertTrue(await session.wait_idle(5))
+                self.assertEqual(len(calls),2)
+                await session.submit(frame=frame(132))
+                self.assertTrue(await session.wait_idle(5))
+                self.assertEqual(len(calls),3)
                 self.assertEqual(len(receipts),1)
                 entry=receipts[0]['entries'][0]
                 self.assertEqual([e['name'] for e in entry['entities']],['red cup'])
@@ -192,7 +200,7 @@ class FocusedRetrievalRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 inspect=next(job for job in session.jobs.values() if job['kind']=='memory_inspect')
                 self.assertEqual(inspect['status'],'completed')
                 self.assertEqual(inspect['result']['returned_frame_ids'],['f1'])
-                self.assertEqual(set(session.prompt.frame_ids()),{'f130','f1'})
+                self.assertEqual(set(session.prompt.frame_ids()),{'f130','f131','f132','f1'})
                 self.assertFalse(any(event['event']=='protocol_error' for event in session.trace.events))
                 self.assertEqual(calls[0]['messages'][0],calls[-1]['messages'][0])
                 await session.acknowledge('reply_1')

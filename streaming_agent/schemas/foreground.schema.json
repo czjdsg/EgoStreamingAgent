@@ -2,10 +2,33 @@
   "type": "object",
   "properties": {
     "speech": {
-      "type": "string",
-      "minLength": 0,
-      "default": "",
-      "description": "User-facing text as a JSON string. Empty string or omitted speech means silence; task operations own lifecycle."
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 0,
+          "description": "User-facing reply in the requested format/language. Empty means no speech."
+        },
+        "focus": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+          },
+          "uniqueItems": true,
+          "description": "Explicit task IDs this reply answers. Use one or several existing/same-response new task IDs. Use [] for chat or an independent reply with no registered task. The harness never infers this list."
+        }
+      },
+      "required": [
+        "text",
+        "focus"
+      ],
+      "additionalProperties": false,
+      "default": {
+        "text": "",
+        "focus": []
+      },
+      "description": "Reply text and model-selected task scope. Omitted speech means silence. [] focus permits independent chat; lifecycle remains in task operations."
     },
     "tasks": {
       "type": "array",
@@ -200,7 +223,6 @@
                   "cancel",
                   "pause",
                   "resume",
-                  "focus",
                   "wait_for_user"
                 ]
               },
@@ -838,7 +860,7 @@
           }
         ]
       },
-      "maxItems": 8,
+      "maxItems": 1,
       "default": []
     },
     "preferences": {

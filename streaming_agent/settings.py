@@ -6,6 +6,7 @@ from .profile_memory import DisabledProfileMemory, ProfileMemory
 
 
 BENCHMARK_PRESETS = {
+    "ipibench": {},
     "egoproactive": {"visual_memory_enabled": True, "profile_memory_enabled": False},
     "egoconv": {"visual_memory_enabled": True, "profile_memory_enabled": False},
     "egolongqa": {"visual_memory_enabled": True, "profile_memory_enabled": False},
@@ -67,10 +68,12 @@ def resolve_settings(
         simulated = runtime.get("hierarchical_memory_enabled", False)
         runtime["real_time_enabled"] = simulated
         runtime["real_time_injection"] = simulated
+        origin = runtime.pop("benchmark_time_origin", None)
         if simulated:
+            if origin is None and runtime.get("real_time_source") == "simulated":
+                origin = runtime.get("real_time_origin")
             runtime["real_time_source"] = "simulated"
-            runtime["real_time_origin"] = runtime.get("benchmark_time_origin", SIMULATED_ORIGIN)
-        runtime.pop("benchmark_time_origin", None)
+            runtime["real_time_origin"] = SIMULATED_ORIGIN if origin is None else origin
     return result
 
 
@@ -89,7 +92,7 @@ def add_feature_arguments(parser):
     add_input_buffer_argument(parser)
     parser.add_argument(
         "--benchmark",
-        help="Apply memory defaults: egoproactive, egoconv, egolongqa, ovobench, streamingbench, or a configured preset",
+        help="Apply a benchmark preset (ipibench, egoproactive, egoconv, egolongqa, ovobench, streamingbench, or a configured preset)",
     )
     parser.add_argument(
         "--visual-memory",

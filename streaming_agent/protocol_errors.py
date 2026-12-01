@@ -261,7 +261,12 @@ def describe_issues(issues):
 
 REPAIR_INSTRUCTION = """This transaction was rejected; none of its actions were committed.
 Return a complete corrected JSON object, retaining intended work that is still valid.
-speech is an optional JSON string, e.g. speech:"Answer"; ""/omission means silence. Do not use a nested object.
+For a task reply, use this JSON shape with the actual task ID.
+{"speech":{"text":"Answer","focus":["T1"]}}
+Use active task IDs from repair_state.committed_tasks or tasks you activate earlier in this response.
+Drop replies for completed or cancelled tasks. Use an empty focus array for an independent reply.
+{"speech":{"text":"Hello","focus":[]}}
+Omit speech when there is nothing to say.
 Task lifecycle is explicit: terminate finishes work; wait_for_user waits for user input. Do not repeat work that earlier turns
 already committed. Speak directly when useful; use tasks for work that should persist.
 Rejected additions were not committed: resubmit the still-needed add(task_id,text,mode) with

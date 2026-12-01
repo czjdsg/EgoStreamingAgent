@@ -17,6 +17,7 @@ from streaming_agent.window_memory import RECORD_SCHEMA, validate_review
 from streaming_agent.memory_schema import memory_ids
 from .fixtures_egocentric_memory import scene
 from .fixtures_react import frame
+from .test_window_memory import observation
 
 
 def fact(text='I fill a cup', reps=('f1',)):
@@ -30,9 +31,9 @@ class ActivityPatchContractTests(unittest.TestCase):
             self.assertNotIn(name, RECORD_SCHEMA['properties'])
         for item in [{}, {'activity': 'I cook'}, {'id': 'a1'}, {'id': 'a1', 'from_frame': 'f0'}]:
             with self.subTest(item=item), self.assertRaises(ContractError):
-                validate_review({'memory': [item]})
-        self.assertEqual(validate_review({'memory': [{'id': 'a1', 'activity': 'I cook'}]})['memory'][0]['id'], 'a1')
-        self.assertEqual(validate_review({'memory': []}), {'memory': []})
+                validate_review({'records': [item]})
+        self.assertEqual(validate_review({'records': [{'id': 'a1', 'activity': 'I cook'}]})['records'][0]['id'], 'a1')
+        self.assertEqual(validate_review({'records': []}), {'records': []})
         with self.assertRaises(ContractError):
             validate({'memory': [{'id': 'a1', 'activity': 'I cook'}]}, activity_memory=True, window_memory=True)
 
@@ -54,7 +55,7 @@ class ActivityPatchStorageTests(unittest.IsolatedAsyncioTestCase):
 
     def commit(self, patches, start=0, end=3, op='one'):
         frames = [scene(i) for i in range(start, end + 1)]
-        value = validate_review({'memory': patches})['memory']
+        value = validate_review({'records': patches})['records']
         return self.store.commit_activity_patches('s', value, frames, frames, end, op)
 
     def entry(self, ident='a1', cutoff=3):
@@ -213,18 +214,19 @@ class ActivityPatchRuntimeTests(unittest.IsolatedAsyncioTestCase):
             def respond(request):
                 body = json.loads(request.content)
                 calls.append(body)
-                data = json.loads(next(m for m in reversed(body['messages']) if m['role']=='user')['content'][0]['text'])
-                if 'Memory output_schema:' in body['messages'][0]['content']:
+                data = observation(body['messages'])
+                if 'review_range' in data:
                     writers.append(data)
-                    value = {'memory': [{'id': 'a1', 'activity': 'I prepare dinner', 'place': 'kitchen',
-                                         'interactions': [fact()]}]} if len(writers)==1 else {'memory': [
+                    value = {'records': [{'id': 'a1', 'activity': 'I prepare dinner', 'place': 'kitchen',
+                                         'interactions': [fact()]}]} if len(writers)==1 else {'records': [
                         {'id': 'a2', 'activity': 'I eat dinner', 'from_frame': 'f6'},
                         {'id': 'a1', 'activity': 'I prepare dinner and a drink'}]}
                 elif data.get('user'):
                     value = {'tasks': [{'op': 'add', 'task_id': 'T1', 'mode': 'question', 'text': 'What did I prepare?'}],
                              'tools': [{'name': 'memory_browse', 'arguments': {'node_id': 'a1'}}]}
                 elif any(j.get('status')=='completed' for j in data.get('jobs', [])):
-                    value = {'speech': 'Dinner and a drink.', 'tasks': [{'op': 'terminate', 'task_id': 'T1'}]}
+                    value = {'speech': {'text': 'Dinner and a drink.', 'focus': ['T1']},
+                             'tasks': [{'op': 'terminate', 'task_id': 'T1'}]}
                 else:
                     value = {}
                 return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(value)}, 'finish_reason': 'stop'}]})
@@ -241,9 +243,9 @@ class ActivityPatchRuntimeTests(unittest.IsolatedAsyncioTestCase):
                     await session.submit(frames=[frame(start), frame(start+1)])
                     await session.wait_idle(5)
                 self.assertEqual(len(writers), 2)
-                self.assertEqual(writers[0]['memory_state'], {'active_id': None, 'activities': []})
-                self.assertEqual(writers[1]['memory_state']['active_id'], 'a1')
-                self.assertEqual(writers[1]['memory_state']['activities'][0]['interactions'], [fact()])
+                self.assertEqual(writers[0]['recorded_activity'], {'active_id': None, 'activities': []})
+                self.assertEqual(writers[1]['recorded_activity']['active_id'], 'a1')
+                self.assertEqual(writers[1]['recorded_activity']['activities'][0]['interactions'], [fact()])
                 self.assertFalse(any(e['event']=='memory_protocol_error' for e in session.trace.events))
                 saved = root/'checkpoint/latest.json'
                 await session.save_checkpoint(saved)
@@ -258,15 +260,16 @@ class ActivityPatchRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(completed), 1)
                 self.assertEqual(completed[0]['status'], 'completed', completed)
                 self.assertEqual(completed[0]['result']['node']['id'], 'a1')
+                self.assertNotIn('reply_1', restored.jobs)
+                await restored.submit(video_time=8)
                 await restored.acknowledge('reply_1')
                 self.assertEqual(restored.instructions['T1']['status'], 'completed')
-                normal = [c for c in calls if 'Normal output_schema:' in c['messages'][0]['content']]
-                self.assertTrue(all(c['messages'][0]==normal[0]['messages'][0] for c in normal))
+                self.assertTrue(all(c['messages'][0]==calls[0]['messages'][0] for c in calls))
                 for call in calls:
                     self.assertNotIn('Session settings:', call['messages'][0]['content'])
                     schema = call['response_format']['json_schema']['schema']
-                    if 'Memory output_schema:' in call['messages'][0]['content']:
-                        self.assertIn('id', schema['properties']['memory']['items']['required'])
+                    if 'review_range' in observation(call['messages']):
+                        self.assertIn('id', schema['properties']['records']['items']['required'])
                     else:
                         self.assertNotIn('memory', schema['properties'])
             finally:

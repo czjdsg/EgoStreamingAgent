@@ -20,7 +20,7 @@ class ScriptedForeground:
     async def act(self, messages):
         self.calls += 1
         if self.calls == 1:
-            return {"speech": "SCRIPTED_OK", "tasks": [
+            return {"speech": {"text": "SCRIPTED_OK", "focus": ["Smoke1"]}, "tasks": [
                 {"op": "add", "task_id": "Smoke1", "text": "Return SCRIPTED_OK", "mode": "question"},
                 {"op": "terminate", "task_id": "Smoke1"},
             ]}

@@ -24,7 +24,7 @@ class Queue:
         self.jobs=copy.deepcopy(jobs);self.receipts={};self.last_decision=None
         for ident,job in self.jobs.items():job['id']=ident
         self.config=SimpleNamespace(max_result_turns=16)
-    async def wait_idle(self,timeout):return True
+    async def wait_idle(self,timeout,*,include_tools=True):return True
     async def acknowledge(self,jid):
         self.jobs[jid]['status']='delivered';self.receipts[jid]=True
 
@@ -88,15 +88,18 @@ class TerminalSelectionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ActualTerminalPipelineTests(unittest.IsolatedAsyncioTestCase):
-    async def test_same_cutoff_progress_then_final_is_only_final_answer(self):
+    async def test_later_frame_final_is_only_final_answer(self):
         with tempfile.TemporaryDirectory() as tmp:
             def respond(d,n):
-                if n==1:return {'tasks':[{'op':'add','task_id':'q1','mode':'question','text':'Question'}],'speech':'A'}
-                if n==2:return {'tasks':[{'op':'terminate','task_id':'q1'}],'speech':'B'}
+                if n==1:return {'tasks':[{'op':'add','task_id':'q1','mode':'question','text':'Question'}],'speech':{'text':'A','focus':['q1']}}
+                if n==2:return {'tasks':[{'op':'terminate','task_id':'q1'}],'speech':{'text':'B','focus':['q1']}}
                 return {}
             session=Session('final',Model(respond),Workers(),Path(tmp),AgentConfig(observation_interval=0,profile_memory_enabled=False))
             try:
                 await session.submit(text='Question',frame=frame(0))
+                self.assertEqual(await settle(session,10,terminal_only=True),[])
+                self.assertEqual(len(session.foreground.calls),1)
+                await session.submit(frame=frame(1))
                 self.assertEqual(await settle(session,10,terminal_only=True),['B'])
                 self.assertEqual(session.instructions['q1']['status'],'completed')
                 self.assertEqual([e['text'] for e in session.trace.events if e['event']=='answer_ready'],['A','B'])

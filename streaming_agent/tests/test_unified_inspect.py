@@ -107,10 +107,18 @@ class UnifiedInspectRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 data=json.loads(next(m for m in reversed(body['messages']) if m['role']=='user')['content'][0]['text'])
                 if data.get('user'):
                     value={'tasks':[{'op':'add','task_id':'T1','text':'Inspect the earlier interaction','mode':'question'}],
-                           'tools':[{'name':'memory_inspect','arguments':{'interaction_id':'interaction_1','limit':16}}]}
-                elif any(j.get('status')=='completed' for j in data.get('jobs',[])):
-                    value={'speech':'Done','tasks':[{'op':'terminate','task_id':'T1'}]}
-                else:value={}
+                           'tools':[{'name':'memory_retrieve','arguments':{'interaction':'fill a cup'}}]}
+                else:
+                    completed = {j.get('kind'): j['result'] for j in data.get('jobs', [])
+                                 if j.get('status') == 'completed' and 'result' in j}
+                    if 'memory_inspect' in completed:
+                        value={'speech':{'text':'Done','focus':['T1']},'tasks':[{'op':'terminate','task_id':'T1'}]}
+                    elif 'memory_retrieve' in completed:
+                        fact = completed['memory_retrieve']['entries'][0]['interactions'][0]
+                        value = {'tools': [{'name': 'memory_inspect', 'arguments': {
+                            'interaction_id': fact['id'], 'limit': 16}}]}
+                    else:
+                        value = {}
                 return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(value)},'finish_reason':'stop'}]})
             client=ForegroundClient({'base_url':'http://model.invalid/v1','model':'test','output_format':'json_schema'})
             await client.chat.http.client.aclose();client.chat.http.client=httpx.AsyncClient(transport=httpx.MockTransport(reply))
@@ -120,10 +128,18 @@ class UnifiedInspectRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('memory_expand',session.model_settings['enabled_tools'])
                 await session.submit(frame=frame(130),text='Inspect the earlier interaction')
                 self.assertTrue(await session.wait_idle(5))
+                self.assertEqual(len(calls),1)
+                self.assertEqual(session.prompt.frame_ids(),{'f130'})
+                await session.submit(frame=frame(131))
+                self.assertTrue(await session.wait_idle(5))
+                self.assertEqual(len(calls),2)
                 read=next(j for j in session.jobs.values() if j['kind']=='memory_inspect')
                 self.assertEqual(read['status'],'completed')
                 self.assertEqual(len(read['result']['frames']),16)
-                self.assertEqual(len(session.prompt.frame_ids()),17)
+                await session.submit(frame=frame(132))
+                self.assertTrue(await session.wait_idle(5))
+                self.assertEqual(len(calls),3)
+                self.assertEqual(len(session.prompt.frame_ids()),19)
                 self.assertFalse(any(e['event']=='protocol_error' for e in session.trace.events))
                 for body in calls:
                     self.assertNotIn('memory_expand',body['messages'][0]['content'])

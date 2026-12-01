@@ -7,6 +7,7 @@ to the model. Batches are flushed at the exact query timestamp.
 from __future__ import annotations
 
 import copy
+import asyncio
 import hashlib
 import importlib.util
 import json
@@ -17,6 +18,7 @@ import re
 import time
 
 from .agent_context import AgentConfig
+from .checkpoints import prepare_save
 from .estp import SequentialVideo
 from .foreground import ForegroundClient
 from .runtime import Session
@@ -35,8 +37,10 @@ TASK_INSTRUCTIONS = (
     'the submitted answer is one option letter. Counting/binary: mode=question; '
     'the submitted answer is one integer or Yes/No. '
     'Binary questions concern the CURRENT step or evidence available NOW. '
-    'Use evidence through the question cutoff; additional tool rounds stay at that cutoff, '
-    'never wait for future video. Submit speech and terminate(task_id) in the SAME response; '
+    'Use evidence through the question cutoff. Call at most one tool per turn; '
+    'consume its result in a later external observation without using later video as question evidence. '
+    'At the end of the video, finish any tool chain at the same cutoff before submitting the answer. '
+    'Submit speech.text with that task_id in speech.focus and terminate(task_id) in the SAME response; '
     'only that speech is scored, and the first submission is final. '
     'The footage can be first-person or third-person; ground descriptions in what is visible.'
 )
@@ -210,23 +214,36 @@ async def run_item(item, settings, directory, *, timeout=30*86400, resume_from=N
             report.update(status='running', resumed_from=str(resume_from))
             prediction, cursor = saved['prediction'], saved['next_observation']
             from .answer_selection import first_submission
-            submitted=first_submission(session)
+            submitted=first_submission(session, {uid for uid, source in session.inputs.items()
+                                                 if source['text'] == item['prompt']})
             prediction['utterances']=[submitted['text']] if submitted else []
             prediction['response']=submitted['text'].strip() if submitted else ''
         from .answer_selection import POLICY
         report['answer_policy']=POLICY
+        async def persist(index, *, required=False):
+            waiting = time.monotonic()
+            try:
+                remaining = None if timeout is None else max(0, timeout-report['inference_seconds'])
+                if not await prepare_save(session, wait=required, timeout=remaining):
+                    return None
+            finally:
+                if required:
+                    report['inference_seconds'] += time.monotonic()-waiting
+            return await session.save_checkpoint(directory / 'checkpoints/latest.json', progress={
+                'contract':contract, 'next_observation':index, 'report':report, 'prediction':prediction})
         for index in range(cursor, len(plan)):
             observation = plan[index]
             frames = reader.load(observation['frames'])
             skips_before = len(session.skipped_turns)
             begin = time.monotonic()
-            remaining = timeout - report['inference_seconds']
-            if remaining <= 0:
+            remaining = None if timeout is None else timeout - report['inference_seconds']
+            if remaining is not None and remaining <= 0:
                 raise TimeoutError('Per-query inference budget exhausted')
             try:
-                await session.submit(frames=frames, text=observation['text'], video_time=observation['video_time'],
-                                     request_id=f'observation-{index}')
-                replies = await settle(session, remaining,terminal_only=True)
+                async with asyncio.timeout(remaining):
+                    await session.submit(frames=frames, text=observation['text'], video_time=observation['video_time'],
+                                         request_id=f'observation-{index}', end_of_stream=index+1==len(plan))
+                    replies = await settle(session, None if remaining is None else remaining-(time.monotonic()-begin),terminal_only=True)
             finally:
                 report['inference_seconds'] += time.monotonic() - begin
             if observation['text'] is not None:
@@ -246,17 +263,39 @@ async def run_item(item, settings, directory, *, timeout=30*86400, resume_from=N
             dump(directory / 'prediction.json', prediction)
             dump(directory / 'progress.json', report)
             pausing = bool(stop_file and Path(stop_file).exists()) or __import__('shutil').disk_usage(directory).free < minimum_free_bytes
-            if (index+1) % 16 == 0 or index+1 == len(plan) or pausing:
-                await session.save_checkpoint(directory / 'checkpoints/latest.json', progress={
-                    'contract': contract, 'next_observation': index+1, 'report': report, 'prediction': prediction})
+            if pausing and index+1<len(plan):
+                report['status'] = 'paused'
+            if index+1<len(plan) and ((index+1) % 16 == 0 or pausing):
+                await persist(index+1, required=pausing)
                 if shared_assets:
                     link_assets(directory, shared_assets)
             if pausing and index+1<len(plan):
                 report['status'] = 'paused'
                 break
         else:
+            async def tail_round(remaining):
+                await settle(session, remaining, terminal_only=True)
+                from .answer_selection import first_submission
+                submitted=first_submission(session, {uid for uid, source in session.inputs.items()
+                                                     if source['text'] == item['prompt']})
+                if submitted:
+                    prediction['utterances']=[submitted['text']]
+                    prediction['response']=submitted['text'].strip()
+                    dump(directory / 'prediction.json', prediction)
+            tail_started = time.monotonic()
+            report['tool_tail'] = {'status':'running'}
+            try:
+                report['tool_tail'] = await session.finish_stream(
+                    timeout=None if timeout is None else max(0, timeout-report['inference_seconds']),
+                    on_round=tail_round)
+            except Exception as exc:
+                report['tool_tail'] = {'status':'failed', 'error':f'{type(exc).__name__}: {exc}'}
+                raise
+            finally:
+                report['inference_seconds'] += time.monotonic()-tail_started
             report.update(status='completed', answer_empty=not bool(prediction['response']),
                           answer_format_valid=format_valid(item, prediction['response']))
+            await persist(len(plan), required=True)
     except Exception as exc:
         report.update(status='failed', error_code=getattr(exc, 'code', 'evaluation_error'),
                       error=f'{type(exc).__name__}: {exc}')

@@ -16,6 +16,7 @@ from .agent_protocol import (
     validate,
 )
 from .clients import ChatClient
+from .observations import project_observation_time
 from .prompt_schema import pretty_schema, pretty_json_examples
 from .window_memory import validate_review, writer_contract
 from . import thinking
@@ -29,26 +30,31 @@ class AgentOutput(dict):
         self.raw_text = raw_text
 
 
-def observation_message(context, frames=()):
+def observation_message(context, frames=(), *, indent=None, capture_times=None):
     contents = [
         {
             "type": "text",
-            "text": json.dumps(context, ensure_ascii=False, sort_keys=True),
+            "text": json.dumps(context, ensure_ascii=False, sort_keys=True, indent=indent),
         }
     ]
     for frame in frames:
+        attachment = {
+            "type": "image_url",
+            "image_url": {"url": frame["image"]},
+            "frame_id": frame["id"],
+            "video_time": frame["video_time"],
+        }
+        if capture_times is not None:
+            captured_at = capture_times.get(frame.get("source_frame_id") or frame["id"])
+            if captured_at is not None:
+                attachment["captured_at"] = captured_at
         contents.extend(
             [
                 {
                     "type": "text",
                     "text": f"Frame {frame['id']}, video time {frame['video_time']} s",
                 },
-                {
-                    "type": "image_url",
-                    "image_url": {"url": frame["image"]},
-                    "frame_id": frame["id"],
-                    "video_time": frame["video_time"],
-                },
+                attachment,
             ]
         )
     return {"role": "user", "content": contents}
@@ -110,22 +116,24 @@ class ForegroundClient:
             settings = json.loads(
                 messages[0]["content"].removeprefix("Session settings: ")
             )
-        prompt, normal_schema = writer_contract() if memory else model_contract(settings)
+        prompt_settings = {**settings, "end_of_stream": False}
+        prompt, normal_schema = model_contract(prompt_settings)
+        schema = writer_contract()[1] if memory else COMPACT_SCHEMA if compact else normal_schema
+        if settings.get("end_of_stream") and not (compact or memory):
+            _, schema = model_contract(settings)
         if self.thinking:
             prompt += "\n" + thinking.PROMPT
             normal_schema = thinking.output_schema(normal_schema)
-        schema = COMPACT_SCHEMA if compact else normal_schema
-        if compact and self.thinking:
             schema = thinking.output_schema(schema)
         # Stable system prefix and byte-identical historical messages on every normal turn.
         # A compatible serving engine may reuse its prefix KV cache; the HTTP client does
         # not pretend to hold a server-side KV handle.
         system = (
             pretty_json_examples(prompt)
-            + ("\nMemory output_schema:\n" if memory else "\nNormal output_schema:\n")
+            + "\nNormal output_schema:\n"
             + pretty_schema(normal_schema)
         )
-        if self.task_instructions and not memory:
+        if self.task_instructions:
             system += "\nSession task settings: " + self.task_instructions
         if messages and messages[0]["role"] == "system":
             session_text = messages[0]["content"]
@@ -135,11 +143,17 @@ class ForegroundClient:
                 system += "\n" + session_text
             messages = messages[1:]
         wire_messages = [{"role": "system", "content": system}]
+        features = settings.get("features", {})
+        absolute_time = features.get("window_memory") and features.get("real_time_injection")
+        anchor = None
         for original in messages:
             message = copy.deepcopy(original)
             if isinstance(message["content"], list):
+                if absolute_time and message["role"] == "user":
+                    anchor = project_observation_time(message["content"], anchor)
                 for block in message["content"]:
                     if block["type"] == "image_url":
+                        block.pop("captured_at", None)
                         block["image_url"]["url"] = self.chat.images.prepare(
                             {
                                 "id": block.pop("frame_id"),
@@ -220,7 +234,7 @@ class ForegroundClient:
                 if compact
                 else "Return complete memory JSON using the requested activity records, without user replies or task/tool actions."
                 if memory
-                else "Use at most 8 new tool calls. Do not enumerate old frames or repeat saved entries; preserve task declarations and return complete JSON."
+                else "Use at most one new tool call. Do not enumerate old frames or repeat saved entries; preserve task declarations and return complete JSON."
             )
             raise ContractError(
                 "Memory JSON was truncated" if memory else "Foreground JSON was truncated",
@@ -255,11 +269,12 @@ class ForegroundClient:
                 action_value,
                 compact=compact,
                 defer_tool_arguments=not compact,
-                require_memory=(False if settings.get('features',{}).get('window_memory') else settings.get("features", {}).get(
+                require_memory=(False if settings.get('end_of_stream') or settings.get('features',{}).get('window_memory') else settings.get("features", {}).get(
                     "hierarchical_memory", False
                 )),
                 window_memory=settings.get('features',{}).get('window_memory',False),
                 activity_memory=settings.get('features',{}).get('activity_memory',False),
+                end_of_stream=settings.get('end_of_stream',False),
             )
         except ContractError as error:
             error.raw_text = text

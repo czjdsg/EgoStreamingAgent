@@ -3,9 +3,13 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from streaming_agent.ovobench import observations, official_scores, load_items
+from streaming_agent.ovobench import observations, official_scores, load_items, run_item
 from streaming_agent.choice_tasks import validate_choice_registration
+from streaming_agent.checkpoints import load
+from streaming_agent.types import Frame
+from .fixtures_react import Model, Workers, add, call, output, say, latest_data, PNG
 
 OFFICIAL = Path(os.environ.get('OVOBENCH_ROOT', 'data/OVO-Bench'))
 
@@ -76,6 +80,67 @@ class OVOTests(unittest.TestCase):
         partial=official_scores(items[:1],{},OFFICIAL/'OVOBenchScore.py')
         self.assertEqual(partial['subtasks']['EPM']['accuracy'],0)
         self.assertIsNone(partial['total_accuracy'])
+
+
+class OVOTailTests(unittest.IsolatedAsyncioTestCase):
+    async def test_final_probe_finishes_tools_and_checkpoint_resume_does_not_replay(self):
+        decoded = []
+        class Reader:
+            fps, nframes = 1, 6
+            def __init__(self, path):
+                pass
+            def load(self, frames):
+                decoded.extend(frame['index'] for frame in frames)
+                return [Frame(f"f{frame['index']}",frame['source_time'],PNG) for frame in frames]
+            def close(self):
+                pass
+        class Client(Model):
+            model, temperature = 'scripted', 1
+            async def close(self):
+                pass
+        class ToolWorkers(Workers):
+            async def close(self):
+                pass
+        def respond(data,n):
+            fresh=next((u for u in data['user_inputs'] if not u['processed']),None)
+            if fresh:
+                return output(tasks=[add('Q1',text=fresh['text'])],tools=[call(args={'instruction':'First'})])
+            results=[job for job in data['jobs'] if job['kind']=='delegate' and job['status']=='completed']
+            if len(results)==1:return output(tools=[call(args={'instruction':'Second'})])
+            if len(results)==2:return output(speech=say('A',complete=['Q1']))
+            return output()
+        item={'id':'query','meta_id':1,'probe_index':None,'task':'EPM','group':'backward',
+            'video':'fixture.mp4','video_path':'unused','query_time':5,'prompt':'Where?\nA. Here\nB. There',
+            'option_labels':['A','B'],'annotation_sha256':'fixture'}
+        settings={'foreground':{'model':'scripted'},'sampling':{'fps':1},'runtime':{
+            'input_buffer_frames':2,'context_frame_budget':8,'observation_interval':0,
+            'hierarchical_memory_enabled':False,'structured_handoff_enabled':False}}
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);model=Client(respond);workers=ToolWorkers()
+            with patch('streaming_agent.ovobench.SequentialVideo',Reader), \
+                 patch('streaming_agent.ovobench.ForegroundClient',return_value=model), \
+                 patch('streaming_agent.ovobench.Workers',return_value=workers):
+                prediction,report=await run_item(item,settings,root/'run',minimum_free_bytes=0,timeout=None)
+            self.assertEqual(report['status'],'completed',report)
+            self.assertEqual(prediction['response'],'A')
+            self.assertEqual(prediction['utterances'],['A'])
+            self.assertEqual(report['tool_tail']['rounds'],2)
+            self.assertEqual(len(workers.calls),2)
+            self.assertEqual(decoded,list(range(6)))
+            self.assertTrue(all(latest_data(messages)['observation_cutoff']==5 for messages in model.calls[-3:]))
+            _,checkpoint=load(root/'run/checkpoints/latest.json')
+            self.assertTrue(checkpoint['fields']['end_of_stream_done'])
+            self.assertEqual(checkpoint['progress']['prediction']['response'],'A')
+            resumed=Client(lambda data,n: (_ for _ in ()).throw(AssertionError('Replayed completed query')))
+            with patch('streaming_agent.ovobench.SequentialVideo',Reader), \
+                 patch('streaming_agent.ovobench.ForegroundClient',return_value=resumed), \
+                 patch('streaming_agent.ovobench.Workers',return_value=ToolWorkers()):
+                prediction,report=await run_item(item,settings,root/'resumed',minimum_free_bytes=0,timeout=None,
+                    resume_from=root/'run/checkpoints/latest.json')
+            self.assertEqual(report['status'],'completed',report)
+            self.assertEqual(prediction['response'],'A')
+            self.assertEqual(resumed.calls,[])
+            self.assertEqual(decoded,list(range(6)))
 
 
 if __name__ == '__main__':

@@ -23,12 +23,14 @@ def delivered_terminal_tasks(session):
         if j.get('kind')=='answer' and j.get('status')=='delivered'))
 
 
-def first_submission(session,source_input_ids=None):
+def first_submission(session,source_input_ids=None,*,task_ids=None):
     """Reconstruct from persisted receipts; checkpoint resumes do not reset locks."""
     expected=set(source_input_ids) if source_input_ids is not None else None
+    focused=set(task_ids) if task_ids is not None else None
     for receipt in ordered_receipts(session):
         job=session.jobs.get(receipt,{})
         if job.get('status')!='delivered' or not terminal_tasks(job):continue
+        if focused is not None and not focused.intersection(terminal_tasks(job)):continue
         if expected is not None and not expected.intersection(job.get('source_input_ids',())):continue
         return {'receipt_id':receipt,'text':job['result']['text'],'task_ids':sorted(terminal_tasks(job))}
     return None

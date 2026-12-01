@@ -134,8 +134,11 @@ class KeyframeRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 hierarchical_memory_enabled=True,structured_handoff_enabled=True,profile_memory_enabled=False)
             workers=Workers({'runtime':vars(config)},Path(tmp)/'memory')
             def respond(data,n):
-                if data.get('memory_update') and n==2:return {'memory':[{'id':'activity_1','place':'kitchen','activity':'I prepare tea','interactions':[fact()]}]}
-                if data.get('memory_update') and n==4:return {'memory':[{'id':'activity_1','interactions':[fact('I pour water',('f3',))]}]}
+                boundary = data.get('review_range', {}).get('through_frame')
+                if boundary == 'f1':
+                    return {'records':[{'id':'activity_1','place':'kitchen','activity':'I prepare tea','interactions':[fact()]}]}
+                if boundary == 'f3':
+                    return {'records':[{'id':'activity_1','interactions':[fact('I pour water',('f3',))]}]}
                 return {}
             model=Model(respond);session=Session('s',model,workers,Path(tmp)/'trace',config)
             try:
@@ -144,8 +147,8 @@ class KeyframeRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(model.calls),4)
                 self.assertEqual(len(model.memory_calls),2)
                 latest=json.loads(model.memory_calls[-1][-1]['content'][0]['text'])
-                self.assertEqual(latest['memory_state']['active_id'],'activity_1')
-                current=latest['memory_state']['activities'][0]
+                self.assertEqual(latest['recorded_activity']['active_id'],'activity_1')
+                current=latest['recorded_activity']['activities'][0]
                 self.assertEqual(current['id'],'activity_1')
                 self.assertEqual(len(current['interactions']),1)
                 self.assertNotIn('interaction',current)

@@ -13,10 +13,10 @@ from .fixtures_react import Model, Workers, add, call, frame, output, say, until
 
 
 class SpeechContractTests(unittest.TestCase):
-    def test_text_only_optional_speech_and_old_labels_rejected(self):
-        self.assertEqual(validate({})["speech"], "")
+    def test_explicit_focus_optional_speech_and_old_labels_rejected(self):
+        self.assertEqual(validate({})["speech"], {"text": "", "focus": []})
         self.assertEqual(
-            validate({"speech": "hello"})["speech"], "hello"
+            validate({"speech": {"text": "hello", "focus": []}})["speech"], {"text": "hello", "focus": []}
         )
         for kind in ("silent", "final", "progress", "clarify"):
             with self.subTest(kind=kind), self.assertRaises(ContractError):
@@ -52,7 +52,7 @@ class SpeechLifecycleTests(unittest.IsolatedAsyncioTestCase):
         for text in ("All done.", "Which cup do you mean?"):
             with self.subTest(text=text):
                 session, model = self.session(
-                    lambda d, n: output(tasks=[add()], speech=say(text))
+                    lambda d, n: output(tasks=[add()], speech=say(text,tids=["T1"]))
                     if n == 1
                     else output()
                 )
@@ -71,7 +71,7 @@ class SpeechLifecycleTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(operation=operation):
                 session, _ = self.session(
                     lambda d, n: output(
-                        tasks=[add(), {"op": operation, "task_id": "T1"}], speech=say("Same words")
+                        tasks=[add(), {"op": operation, "task_id": "T1"}], speech=say("Same words",tids=["T1"])
                     )
                 )
                 await session.submit(text="Question")
@@ -84,18 +84,19 @@ class SpeechLifecycleTests(unittest.IsolatedAsyncioTestCase):
         session, _ = self.session(
             lambda d, n: output(
                 tasks=([add()] if n == 1 else []) + [{"op": "terminate", "task_id": "T1"}],
-                speech=say("Answer"),
+                speech=say("Answer",tids=["T1"]),
             )
         )
         await session.submit(text="Question")
         await session.acknowledge("reply_1", delivered=False)
         self.assertEqual(session.instructions["T1"]["status"], "active")
         await session.wait_idle()
+        self.assertNotIn("reply_2", session.jobs)
+        await session.submit(frame=frame(1))
         self.assertEqual(session.jobs["reply_2"]["status"], "ready")
         await session.acknowledge("reply_2")
         self.assertEqual(session.instructions["T1"]["status"], "completed")
 
-    @unittest.skip('Retired global block on foreground reasoning while speech awaits delivery; v30 can handle new results while a reply is queued.')
     async def test_interim_text_tools_and_delivery_then_answer(self):
         workers = Workers()
         gate = workers.gates["delegate"] = asyncio.Event()
@@ -103,10 +104,10 @@ class SpeechLifecycleTests(unittest.IsolatedAsyncioTestCase):
         def respond(data, n):
             if n == 1:
                 return output(
-                    tasks=[add()], tools=[call()], speech=say("I am checking.")
+                    tasks=[add()], tools=[call()], speech=say("I am checking.",tids=["T1"])
                 )
             return output(
-                tasks=[{"op": "terminate", "task_id": "T1"}], speech=say("Evidence-based answer")
+                tasks=[{"op": "terminate", "task_id": "T1"}], speech=say("Evidence-based answer",tids=["T1"])
             )
 
         session, model = self.session(respond, workers)
@@ -123,6 +124,8 @@ class SpeechLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )  # ready speech precedes tool-result reasoning
         await session.acknowledge("reply_1")
         await session.wait_idle()
+        self.assertEqual(len(model.calls), 1)
+        await session.submit(frame=frame(1))
         self.assertEqual(len(model.calls), 2)
         self.assertEqual(session.instructions["T1"]["status"], "active")
         self.assertEqual(
@@ -134,37 +137,31 @@ class SpeechLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.calls[1][: len(prefix)], prefix)
         self.assertNotIn("reply_kind", json.dumps(model.calls[1]))
 
-    @unittest.skip('Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.')
-    async def test_guidance_keeps_event_during_work_and_rearms_after_delivery(self):
+    async def test_guidance_can_continue_on_the_external_result_frame(self):
         workers = Workers()
         gate = workers.gates["delegate"] = asyncio.Event()
-
         def respond(data, n):
             if n == 1:
-                return output(
-                    tasks=[add(mode="guidance"), {"op": "trigger"}],
-                    tools=[call()],
-                    speech=say("Checking this step."),
-                )
-            return output(speech=say("Next step from the result."))
-
+                return output(tasks=[add(mode="guidance")], tools=[call()],
+                              speech=say("Checking this step.", tids=["T1"]))
+            return output(speech=say("Next step from the result.", tids=["T1"]))
         session, model = self.session(respond, workers)
         await session.submit(text="Help with this activity", frame=frame(0))
         await until(lambda: session.jobs["tool_1"]["status"] == "running")
         await session.acknowledge("reply_1")
         self.assertIsNotNone(session.instructions["T1"]["pending"])
-        self.assertFalse(session.instructions["T1"]["armed"])
         gate.set()
         await session.wait_idle()
+        self.assertEqual(len(model.calls), 1)
+        await session.submit(frame=frame(1))
         self.assertEqual(len(model.calls), 2)
         await session.acknowledge("reply_2")
         self.assertIsNone(session.instructions["T1"]["pending"])
-        self.assertTrue(session.instructions["T1"]["armed"])
         self.assertEqual(session.instructions["T1"]["status"], "active")
 
     async def test_new_user_can_supersede_ready_reply_and_cancel(self):
         session, model = self.session(
-            lambda d, n: output(tasks=[add()], speech=say("Answer"))
+            lambda d, n: output(tasks=[add()], speech=say("Answer",tids=["T1"]))
             if n == 1
             else output(tasks=[{"op": "cancel", "task_id": "T1"}])
         )
@@ -185,7 +182,7 @@ class SpeechLifecycleTests(unittest.IsolatedAsyncioTestCase):
         bad, _ = self.session(
             lambda d, n: output(
                 tasks=[add(), {"op": "terminate", "task_id": "T1"}, {"op": "wait_for_user"}],
-                speech=say("words"),
+                speech=say("words",tids=["T1"]),
             )
         )
         await bad.submit(text="Question")

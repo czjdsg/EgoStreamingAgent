@@ -25,13 +25,13 @@ def compose_prompt(prompt, schema, settings, *, window_memory=False):
     sources = ', '.join(inputs[:-1]) + ' and ' + inputs[-1] if len(inputs) > 1 else inputs[0]
     core = core.replace('using observed video,\naudio and enabled tools.', 'using ' + sources + '.')
 
-    merge = 'Merge tasks/jobs by id'
+    merge = 'Merge jobs by id'
     if asr:
         merge += ', audio segments by segment_id'
     if profiles:
         merge += ', profiles by key (null removes)'
     core = core.replace(
-        'Merge tasks/jobs by id, audio segments by segment_id, profiles by key (null removes)', merge)
+        'Merge jobs by id, audio segments by segment_id, profiles by key (null removes)', merge)
     core = core.replace('Preferences record explicit trusted user facts only; leave [] when disabled.', '')
     if not asr:
         core = core.replace(
@@ -42,9 +42,13 @@ def compose_prompt(prompt, schema, settings, *, window_memory=False):
         core = core.replace('reply or input transcription', 'reply')
 
     sections = [core.strip()]
+    if features.get('rgb_filter'):
+        sections.append('visual_sampling describes camera-frame admission. Similar camera images may be omitted by a heuristic RGB filter while time still advances. A missing image is not proof that the scene stayed unchanged. Use each retained image only at its stated timestamp; do not invent evidence for filtered frames.')
     if tools:
-        protocol = ('Tools are {name,arguments}. Independent calls may run in parallel; dependent calls\n'
-                    'use received results in a later observation. Do not repeat queued/running work.\n'
+        protocol = ('Tools are {name,arguments}, at most one call per foreground turn. The call runs\n'
+                    'asynchronously; consume received results in a later frame observation.\n'
+                    'Keep observing video while tools are pending; do not run a tool loop at one cutoff.\n'
+                    'Do not repeat queued/running work.\n'
                     'The harness owns call IDs: no id, depends_on or outer task_id.')
         if 'delegate' in tools:
             protocol += ' Only delegate.arguments may select a task_id.'
@@ -55,7 +59,9 @@ def compose_prompt(prompt, schema, settings, *, window_memory=False):
         sections[0] = sections[0].replace('You may combine speech, tools and task operations',
                                          'You may combine speech and task operations')
         sections[0] = sections[0].replace("follow the enabled tools' evidence flow", 'ask the user for the missing information')
-        sections[0] = sections[0].replace('Tool rounds may continue at the SAME video cutoff; requested results are not received evidence.\n', '')
+        sections[0] = sections[0].replace(
+            'Choose at most one tool in this turn. It runs asynchronously; its result becomes evidence\n'
+            'in a later observation. Continue observing new video frames while tools are pending.\n', '')
 
     if window_memory:
         from .window_memory import ordinary_prompt

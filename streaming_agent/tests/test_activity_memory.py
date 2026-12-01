@@ -184,6 +184,11 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(config['real_time_injection']);self.assertEqual(config['real_time_source'],'simulated')
         clock=CaptureClock(True,True,origin=config['real_time_origin'],source='simulated')
         self.assertEqual(clock.capture(frame(10)),epoch(config['real_time_origin'])+10)
+        custom_origin = '2026-02-03T08:00:00+08:00'
+        ipi = resolve_settings({'runtime': {'hierarchical_memory_enabled': True,
+                                            'benchmark_time_origin': custom_origin}}, benchmark='ipibench')
+        self.assertEqual(ipi['runtime']['real_time_origin'], custom_origin)
+        self.assertEqual(resolve_settings(ipi, benchmark='ipibench'), ipi)
         self.assertEqual(duration_seconds('PT1H30M'),5400)
         self.assertEqual(duration_seconds('P1DT2H'),93600)
         resolved=memory_time_window({'relative':{'start_ago':'PT1H','end_ago':'PT30M'}},now_video=10,now_absolute=10000)

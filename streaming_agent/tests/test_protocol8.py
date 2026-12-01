@@ -16,19 +16,13 @@ from .fixtures_incremental_input import observation
 
 
 class SchemaTests(unittest.TestCase):
-    def test_misplaced_action_list_is_moved_without_guessing_or_dropping_conflicts(
-        self,
-    ):
-        original = {
-            "speech": {
-                "text": "Answer",
-                "tasks": [{"op": "terminate", "task_id": "T2"}],
-            }
-        }
-        parsed = validate(original)
-        self.assertEqual(parsed["tasks"], [{"op": "terminate", "task_id": "T2"}])
-        self.assertEqual(parsed["speech"], "Answer")
-        self.assertIn("tasks", original["speech"])
+    def test_misplaced_action_list_is_rejected_without_mutation(self):
+        original = {"speech": {"text": "Answer", "focus": ["T2"],
+                               "tasks": [{"op": "terminate", "task_id": "T2"}]}}
+        before = copy.deepcopy(original)
+        with self.assertRaises(ContractError):
+            validate(original)
+        self.assertEqual(original, before)
         with self.assertRaises(ContractError):
             validate({**original, "tasks": []})
 
@@ -117,30 +111,24 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_final_does_not_complete_without_task_termination(self):
         s = self.session(
-            lambda d, n: output(tasks=[add()] if n == 1 else [], speech=say())
+            lambda d, n: output(tasks=[add()] if n == 1 else [], speech=say(tids=["T1"]))
         )
         await s.submit(text="Question", frame=frame(0))
         await s.acknowledge("reply_1")
         self.assertEqual(s.instructions["T1"]["status"], "active")
         self.assertNotIn("task_ids", s.last_decision["output"]["speech"])
 
-    @unittest.skip('Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.')
-    async def test_question_trigger_reuses_automatic_event_without_retry(self):
-        s = self.session(
-            lambda d, n: output(
-                tasks=[add(), {"op": "trigger"}, {"op": "terminate", "task_id": "T1"}], speech=say()
-            ),
-            max_attempts=1,
-        )
-        await s.submit(text="Question", frame=frame(0))
-        self.assertEqual(s.last_decision["status"], "ok")
-        self.assertEqual(s.model_calls["foreground"], 1)
-        self.assertEqual(s.instructions["T1"]["pending"]["video_time"], 0)
+    async def test_question_progress_explicitly_focuses_its_registered_task(self):
+        s = self.session(lambda d,n: output(tasks=[add()],speech=say("Progress",tids=["T1"])),max_attempts=1)
+        await s.submit(text="Question",frame=frame(0))
+        self.assertEqual(s.last_decision["status"],"ok")
+        self.assertEqual(s.model_calls["foreground"],1)
+        self.assertEqual(s.jobs["reply_1"]["task_revisions"],{"T1":1})
         await s.acknowledge("reply_1")
-        self.assertEqual(s.instructions["T1"]["status"], "completed")
+        self.assertEqual(s.instructions["T1"]["status"],"active")
 
     async def test_add_and_terminate_with_explicit_id_waits_for_delivery(self):
-        raw = '{"speech":{"text":"Answer"},"tasks":[{"op":"add","task_id":"T1","text":"Question","mode":"question"},{"op":"terminate","task_id":"T1"}]}'
+        raw = '{"speech":{"text":"Answer","focus":["T1"]},"tasks":[{"op":"add","task_id":"T1","text":"Question","mode":"question"},{"op":"terminate","task_id":"T1"}]}'
         s = self.session(lambda d, n: AgentOutput(json.loads(raw), raw))
         await s.submit(text="Question", frame=frame(0))
         self.assertEqual(s.instructions["T1"]["status"], "active")
@@ -153,7 +141,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         def respond(d, n):
             if n > 1:
                 return output()
-            return output(tasks=[add(), {"op": "terminate", "task_id": "T1"}], speech=say())
+            return output(tasks=[add(), {"op": "terminate", "task_id": "T1"}], speech=say(tids=["T1"]))
 
         s = self.session(respond)
         await s.submit(text="Question")
@@ -161,53 +149,30 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         await s.wait_idle()
         self.assertEqual(s.instructions["T1"]["status"], "active")
 
-    @unittest.skip('Retired tool-failure veto on silent termination; current task lifecycle is independent of tool success.')
-    async def test_failed_tool_arguments_explicitly_defer_silent_termination(self):
-        s = self.session(
-            lambda d, n: output(
-                tasks=[add(), {"op": "terminate", "task_id": "T1"}],
-                # Exercise an enabled tool; model keyframe writes are now disabled.
-                tools=[{"name": "image_crop", "arguments": {}}],
-            )
-            if n == 1
-            else output()
-        )
-        await s.submit(text="Question")
-        await s.wait_idle()
-        self.assertEqual(s.instructions["T1"]["status"], "active")
-        self.assertEqual(
-            s.jobs["tool_1"]["error_details"]["task_termination_deferred"], ["T1"]
-        )
-        self.assertEqual(s.workers.calls, [])
+    async def test_failed_tool_arguments_do_not_veto_silent_termination(self):
+        s=self.session(lambda d,n:output(tasks=[add(),{"op":"terminate","task_id":"T1"}],
+            tools=[{"name":"image_crop","arguments":{}}]) if n==1 else output())
+        await s.submit(text="Question");await s.wait_idle()
+        self.assertEqual(s.instructions["T1"]["status"],"completed")
+        self.assertEqual(s.jobs["tool_1"]["status"],"failed")
+        self.assertFalse(s.jobs["tool_1"]["error_details"]["executed"])
+        self.assertEqual(s.workers.calls,[])
 
-    @unittest.skip('Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.')
-    async def test_update_then_trigger_uses_internal_current_revision(self):
-        def respond(d, n):
-            if n == 1:
-                return output(tasks=[add(text="First", mode="guidance")])
-            return output(
-                tasks=[
-                    {
-                        "op": "update",
-                        "task_id": "T1",
-                        "text": "Second",
-                        "mode": "guidance",
-                    },
-                    {"op": "trigger", "task_id": "T1"},
-                ],
-                speech=say("Second answer"),
-            )
+    async def test_update_then_direct_reply_uses_current_revision(self):
+        def respond(d,n):
+            if n==1:return output(tasks=[add(text="First",mode="guidance")])
+            return output(tasks=[{"op":"update","task_id":"T1","text":"Second","mode":"guidance"}],
+                          speech=say("Second answer",tids=["T1"]))
+        s=self.session(respond,max_attempts=1)
+        await s.submit(text="First",frame=frame(0))
+        await s.submit(text="Second",frame=frame(1))
+        self.assertEqual(s.last_decision["status"],"ok")
+        self.assertEqual(s.instructions["T1"]["revision"],2)
+        self.assertEqual(s.instructions["T1"]["source_input_id"],"u2")
+        self.assertEqual(s.jobs["reply_1"]["task_revisions"],{"T1":2})
+        self.assertNotIn("revision",json.dumps(observation(s.foreground.calls[-1])))
 
-        s = self.session(respond, max_attempts=1)
-        await s.submit(text="First", frame=frame(0))
-        await s.submit(text="Second", frame=frame(1))
-        self.assertEqual(s.last_decision["status"], "ok")
-        self.assertEqual(s.instructions["T1"]["revision"], 2)
-        self.assertEqual(s.instructions["T1"]["source_input_id"], "u2")
-        self.assertEqual(s.jobs["reply_1"]["task_revisions"], {"T1": 2})
-        self.assertNotIn("revision", json.dumps(observation(s.foreground.calls[-1])))
-
-    async def test_declared_ids_are_not_echoed_or_rewritten_in_the_prefix(self):
+    async def test_task_snapshot_preserves_declared_ids_in_the_prefix(self):
         s = self.session(
             lambda d, n: output(
                 tasks=[add(text="Watch", mode="guidance")] if n == 1 else []
@@ -216,58 +181,42 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         await s.submit(text="Watch", frame=frame(0))
         first = copy.deepcopy(s.prompt.messages())
         await s.submit(frame=frame(1))
-        delta = observation(s.foreground.calls[-1])
-        self.assertNotIn("tasks",delta)
+        current = observation(s.foreground.calls[-1])
+        self.assertEqual(current["tasks"], [
+            {"id": "T1", "text": "Watch", "mode": "guidance", "status": "active", "pending": []},
+        ])
         # Runtime adds a stable session-settings system message before this prefix.
         self.assertEqual(s.foreground.calls[-1][1 : 1 + len(first)], first)
         self.assertEqual(json.loads(first[-1]["content"])["tasks"][0]["task_id"],"T1")
 
-    @unittest.skip('Retired mandatory-focus rule; v30 allows standalone speech when task scope is ambiguous.')
-    async def test_ambiguous_multi_task_reply_requires_focus(self):
-        def respond(d, n):
-            if n == 1:
-                return output(
-                    tasks=[
-                        add(text="One", mode="guidance"),
-                        add("T2", text="Two", mode="guidance"),
-                    ]
-                )
-            if n == 2:
-                return output(speech=say("ambiguous"))
-            return output(
-                tasks=[{"op": "focus", "task_id": "T2"}],
-                speech=say("For two"),
-            )
-
-        s = self.session(respond, max_attempts=2)
-        await s.submit(text="Watch One and Two")
+    async def test_independent_speech_and_explicit_focus_are_distinct(self):
+        def respond(d,n):
+            if n==1:return output(tasks=[add(text="One",mode="guidance"),add("T2",text="Two",mode="guidance")])
+            if n==2:return output(speech=say("General observation"))
+            return output(speech=say("For two",tids=["T2"]))
+        s=self.session(respond,max_attempts=1)
+        await s.submit(text="Watch One and Two",frame=frame(0))
         await s.submit(frame=frame(1))
-        self.assertEqual(s.jobs["reply_1"]["task_revisions"], {"T2": 1})
-        self.assertEqual(
-            len([e for e in s.trace.events if e["event"] == "protocol_error"]), 1
-        )
+        self.assertEqual(s.jobs["reply_1"]["task_revisions"],{})
+        await s.acknowledge("reply_1")
+        await s.submit(frame=frame(2))
+        self.assertEqual(s.jobs["reply_2"]["task_revisions"],{"T2":1})
+        self.assertFalse(any(e["event"]=="protocol_error" for e in s.trace.events))
 
-    @unittest.skip('Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.')
     async def test_tools_then_silent_watch_can_advance_cutoff(self):
-        def respond(d, n):
-            if n == 1:
-                return output(
-                    tasks=[add(mode="guidance"), {"op": "trigger"}],
-                    tools=[{"name": "memory_retrieve", "arguments": {"query": "cup"}}],
-                )
-            if n == 2:
-                return output()
-            return output(
-                tasks=[{"op": "trigger", "task_id": "T1"}], speech=say("Now useful")
-            )
-
-        s = self.session(respond)
-        await s.submit(text="Question", frame=frame(0))
-        await s.wait_idle()
+        def respond(d,n):
+            if n==1:return output(tasks=[add(mode="guidance")],
+                tools=[{"name":"memory_retrieve","arguments":{"query":"cup"}}])
+            if n==2:return output()
+            return output(speech=say("Now useful",tids=["T1"]))
+        s=self.session(respond)
+        await s.submit(text="Question",frame=frame(0));await s.wait_idle()
+        self.assertEqual(len(s.foreground.calls),1)
+        await s.submit(frame=frame(1))
         self.assertIsNone(s.instructions["T1"]["pending"])
         await s.submit(frame=frame(5))
-        self.assertEqual(s.last_decision["status"], "ok")
-        self.assertEqual(s.jobs["reply_1"]["video_time"], 5)
+        self.assertEqual(s.last_decision["status"],"ok")
+        self.assertEqual(s.jobs["reply_1"]["video_time"],5)
 
     async def test_crop_is_local_visible_only_and_memory_independent(self):
         def respond(d, n):

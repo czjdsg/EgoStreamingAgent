@@ -5,6 +5,90 @@ from __future__ import annotations
 import copy
 import json
 
+from .real_time import epoch, iso
+
+
+def project_observation_time(content, anchor=None):
+    """Render a copied model message, preserving numeric time in the stored history."""
+    if not content or content[0].get("type") != "text":
+        return anchor
+    header = content[0]
+    try:
+        data = json.loads(header["text"])
+    except ValueError:
+        return anchor
+    if not isinstance(data, dict):
+        return anchor
+
+    clock = data.pop("real_time", None)
+    cutoff = data.get("time")
+    if clock and type(cutoff) in (int, float):
+        anchor = (epoch(clock["capture_time"]) - cutoff, clock["timezone"])
+
+    def at(seconds):
+        if anchor is not None and type(seconds) in (int, float):
+            return iso(anchor[0] + seconds, anchor[1])
+        return None
+
+    frame_times = {}
+    for index, block in enumerate(content):
+        if block.get("type") != "image_url":
+            continue
+        frame_id = block["frame_id"]
+        captured_at = block.get("captured_at")
+        timestamp = (iso(captured_at, anchor[1]) if captured_at is not None and anchor
+                     else at(block["video_time"]))
+        frame_times[frame_id] = timestamp
+        if index and content[index - 1].get("type") == "text":
+            label = content[index - 1]
+            if label["text"] == f"Frame {frame_id}, video time {block['video_time']} s":
+                label["text"] = f"Frame {frame_id}, time {timestamp}" if timestamp else f"Frame {frame_id}"
+
+    def project(value):
+        if isinstance(value, list):
+            for item in value:
+                project(item)
+        if not isinstance(value, dict):
+            return
+        seconds = value.pop("video_time", None)
+        bounds = value.get("time")
+        if isinstance(bounds, dict) and ("video" in bounds or "source" in bounds):
+            video = bounds.get("video") or {}
+            bounds = bounds.get("absolute") or {key: at(video.get(key)) for key in ("start", "end")}
+            value.pop("time")
+            if all(bounds.get(key) is not None for key in ("start", "end")):
+                value["time"] = {key: bounds[key] for key in ("start", "end")}
+        captured_range = value.pop("absolute_time_range", None)
+        time_range = value.pop("time_range", None)
+        if "time" not in value:
+            if captured_range and anchor:
+                value["time"] = {key: iso(stamp, anchor[1]) for key, stamp in
+                                 zip(("start", "end"), captured_range)}
+            elif isinstance(time_range, list) and len(time_range) == 2:
+                start, end = map(at, time_range)
+                if start is not None and end is not None:
+                    value["time"] = {"start": start, "end": end}
+        if seconds is not None and "time" not in value:
+            ident = value.get("id")
+            stamp = frame_times.get(ident) if isinstance(ident, str) else None
+            stamp = stamp or at(seconds)
+            if stamp is not None:
+                value["time"] = stamp
+        for key, child in value.items():
+            if key not in {"arguments", "time"}:
+                project(child)
+
+    project(data)
+    if type(cutoff) in (int, float):
+        data["time"] = clock["capture_time"] if clock else at(cutoff)
+    sampling = data.get("visual_sampling", {})
+    for key in ("latest_camera_time", "last_retained_frame_time"):
+        if key in sampling:
+            sampling[key] = at(sampling[key])
+    header["text"] = json.dumps(data, ensure_ascii=False, sort_keys=True,
+                                indent=2 if "\n" in header["text"] else None)
+    return anchor
+
 
 def task_record(task, inputs, cutoff=None):
     if task["status"] in {"completed", "cancelled"}:
@@ -213,14 +297,19 @@ def changed_fields(row, previous, key="id"):
     return {key: row[key], **change} if change else None
 
 
-def observation_delta(data, state, history):
+def observation_delta(data, state, history, *, window_memory=False):
     previous = history.known_state()
     restoring = bool(history.checkpoint and not history.turns)
-    result = {"time": data["observation_cutoff"]}
+    result = {
+        "time": data["observation_cutoff"],
+        "tasks": copy.deepcopy(list(state["tasks"].values())),
+    }
     if data["focus_task_id"]:
         result["focus"] = data["focus_task_id"]
     if data.get("real_time"):
         result["real_time"] = copy.deepcopy(data["real_time"])
+    if data.get('visual_sampling'):
+        result['visual_sampling'] = copy.deepcopy(data['visual_sampling'])
     users = [
         {k: u[k] for k in ("id", "text", "video_time")}
         for u in data["user_inputs"]
@@ -230,7 +319,6 @@ def observation_delta(data, state, history):
         result["user"] = users
     if restoring:
         result["resume"] = True
-        result["tasks"] = list(copy.deepcopy(state["tasks"]).values())
         for row in result["tasks"]:
             source = state["task_sources"].get(row["id"])
             if (
@@ -243,19 +331,15 @@ def observation_delta(data, state, history):
                 # model's task label. Restore it once when its history is gone.
                 row["source_text"] = source
         if (
-            history.checkpoint.get("mode") == "structured_handoff"
+            not window_memory
+            and history.checkpoint.get("mode") == "structured_handoff"
             and state["recent_dialogue"]
         ):
             result["recent_dialogue"] = copy.deepcopy(state["recent_dialogue"])
-    else:
-        changes = [
-            changed_fields(row, previous.get("tasks", {}).get(tid, {}))
-            for tid, row in state["tasks"].items()
-        ]
-        if any(changes):
-            result["tasks"] = [row for row in changes if row]
     jobs = []
     for jid, row in state["jobs"].items():
+        if window_memory and restoring and jid in history.consumed_results:
+            continue
         old = previous.get("jobs", {}).get(jid, {})
         restore = restoring and jid in state["restore_jobs"]
         change = changed_fields(row, old)
@@ -275,7 +359,7 @@ def observation_delta(data, state, history):
     if "memory_update" in data:
         result["memory_update"] = copy.deepcopy(data["memory_update"])
     if 'memory_state' in data:
-        # The writing position is supplied only when a memory update is requested.
+        # The activity protocol explicitly supplies the current state on every turn.
         result["memory_state"] = copy.deepcopy(state["memory_state"])
     if 'activities' in data:
         result['activities'] = copy.deepcopy(state['activities'])
@@ -311,7 +395,7 @@ def observation_delta(data, state, history):
         if audio:
             result["audio"] = audio
     old_memory = previous.get("memory", {})
-    if restoring or not history.turns:
+    if not history.turns and (not restoring or not window_memory):
         memory = [copy.deepcopy(state["memory"][key]) for key in state["memory_index"]]
     else:
         memory = [
@@ -325,12 +409,12 @@ def observation_delta(data, state, history):
             if key not in state["memory"]
         ]
     if memory:
-        result["memory"] = memory
+        result["profiles" if window_memory else "memory"] = memory
     return result
 
 
 def remember_actions(state, output, session):
-    """Accepted assistant actions are already visible; do not echo them next turn.
+    """Record the effects of accepted assistant actions in the retained history.
 
     Never copy unrelated live state here: tools/ASR may finish during inference,
     and those unseen changes must still be supplied in the next observation.
@@ -338,8 +422,6 @@ def remember_actions(state, output, session):
     known = copy.deepcopy(state)
     for op in output["tasks"]:
         tid = op["task_id"]
-        # The assistant already declared add.task_id. Its accepted declaration
-        # is known just like other operations; do not resend the task next turn.
         record = task_record(
             session.instructions[tid], session.inputs, state.get("cutoff")
         )

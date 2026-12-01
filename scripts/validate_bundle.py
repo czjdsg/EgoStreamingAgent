@@ -36,7 +36,7 @@ def main():
         'enabled_tools':['memory_retrieve','memory_browse','memory_inspect','image_crop','read_result','delegate','profile_search']})[1]
     assert 'memory' not in normal['properties']
     writer=writer_contract()[1]
-    assert set(writer['properties'])=={'memory'} and writer['required']==['memory']
+    assert set(writer['properties'])=={'records'} and writer['required']==['records']
     assert json.loads((ROOT/'streaming_agent/schemas/foreground.schema.json').read_text())==normal
     assert json.loads((ROOT/'streaming_agent/schemas/foreground.memory-update.schema.json').read_text())==writer
     assert BRIDGE.is_file()

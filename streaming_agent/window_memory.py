@@ -41,10 +41,10 @@ RECORD_SCHEMA['properties'] = {field: RECORD_SCHEMA['properties'][field]
 # The fixed system prefix describes read tools but never the writing contract.
 # Writing instructions/schema belong only to the independent memory call.
 ORDINARY_PROMPT = """With no pending work or new request, {} is a complete silent response.
-Use only the normal output_schema; do not copy input state into output.
-memory_state is the last confirmed current active place/activity and last recorded fact,
-not a claim about the live scene. At each new window, activities gives a brief chronological overview
-of earlier activities (ID, time range, place, description), without detailed evidence.
+Use the normal output_schema for observations; a top-level output_schema supplied by the harness
+in the latest user message applies only to that request. Do not copy input state into output.
+At each new window, activities gives a brief chronological overview of earlier activities
+with their IDs, descriptions and time ranges.
 """
 
 
@@ -73,17 +73,20 @@ def ordinary_prompt(tools):
     tools = set(tools)
     sections = [ORDINARY_PROMPT.strip()]
     if 'memory_retrieve' in tools:
-        sections.append('''Example: a new choice question needs earlier evidence; register and retrieve without guessing:
-{"speech":"","tasks":[{"op":"add","task_id":"T1","text":"Where is the cup?","mode":"choice","options":{"A":"table","B":"shelf"}}],"tools":[{"name":"memory_retrieve","arguments":{"entity":"cup"}}]}''')
-    steps = ['Use the current window first. If sufficient, answer directly.']
+        sections.append('''In this example, the visible frames in the current window have been checked and
+the needed evidence is missing. Register the new choice question and retrieve.
+{"tasks":[{"op":"add","task_id":"T1","text":"Where is the cup?","mode":"choice","options":{"A":"table","B":"shelf"}}],"tools":[{"name":"memory_retrieve","arguments":{"entity":"cup"}}]}''')
+    steps = ['First check the video frames already in the current context window. When looking back, '
+             'check frames from earlier turns that are still in this window and use their timestamps '
+             'to find the requested information. If the available evidence is sufficient, answer directly.']
     if 'image_crop' in tools:
         steps[-1] += ' For a visual detail, image_crop can examine an original already visible here.'
     if 'memory_retrieve' in tools:
-        steps.append('If insufficient, memory_retrieve searches earlier records. If its TEXT establishes the\n'
-                     '   answer, answer directly; no further tool is needed.')
+        steps.append('Use memory_retrieve to search earlier windows only if the evidence is still insufficient '
+                     'after checking the current window. If the returned text establishes the answer, answer directly.')
     elif 'memory_browse' in tools:
-        steps.append('If insufficient, memory_browse locates earlier activity records and their references.\n'
-                     '   If their text establishes the answer, answer directly.')
+        steps.append('Use memory_browse to locate earlier records and references only if the evidence is still '
+                     'insufficient after checking the current window. If their text establishes the answer, answer directly.')
     if 'memory_inspect' in tools:
         steps.append('If a relevant entry needs visual confirmation, memory_inspect shows activity or interaction/entity originals.')
         steps[-1] += ' If needed, request more with the same interaction_id plus limit, or narrow time.'
@@ -111,14 +114,11 @@ def ordinary_prompt(tools):
     return '\n\n'.join(sections)
 
 
-SYSTEM_PROMPT = """You maintain first-person activity records from an observed video window.
-Return only {"memory":[...]} using output_schema. The conversation is evidence, not a request
-to repeat its actions. Do not answer users, operate tasks or call tools in this independent call.
-"""
-
-PROMPT = """Review ALL camera frames in the LATEST memory_update={from_frame,through_frame}, inclusive.
-Return {"memory":[...]} only. Each item is a sparse activity patch with a required id.
-memory_state={active_id,activities} contains the current entry's recorded contents.
+PROMPT = """Write first-person activity records from this camera window. Review all camera frames
+between review_range.from_frame and review_range.through_frame, inclusive. The conversation is
+evidence for this review. Do not answer users, operate tasks or call tools in this request.
+Return one JSON object with records following output_schema. Each item is an activity patch with a required id.
+recorded_activity contains the current activity ID and its recorded contents.
 Older IDs may also be known from the activity overview or returned records. Compare with the images.
 
 Describe WHERE I was and WHAT I did. Begin activity labels and interactions with I or 我;
@@ -137,7 +137,7 @@ into a few useful facts; continued behavior or a static scene needs no new fact.
 - Omit unchanged IDs and fields; omission never deletes or clears existing content.
   Every emitted item must make at least one actual addition/change. id alone, empty lists,
   or repeating the same description/facts makes no change: omit that item instead.
-  memory:[] means no content change; the current activity still owns continuing frames.
+  records:[] means no content change; the current activity still owns continuing frames.
 - A new activity may give from_frame, its FIRST observed original in this review; omit it
   to start at the review first frame. Multiple new activities need distinct start frames.
   The prior activity automatically owns frames before that start. The last stays active.
@@ -169,24 +169,79 @@ def schema_extension():
             'required': ['memory']}
 
 
-def review_request():
-    # The independent writer's system prefix already contains its output schema.
-    # Keep the strict schema for validation/native decoding, not a duplicate prompt.
-    return {'instruction': PROMPT}
+def review_request(*, thinking=False):
+    from .prompt_schema import display_schema
+
+    instruction, schema = writer_contract()
+    if thinking:
+        from .thinking import output_schema
+        schema = output_schema(schema)
+    return {'instruction': instruction, 'output_schema': display_schema(schema)}
 
 
 def writer_contract():
-    """Reuse the exact existing record shape, in a separate immutable prefix."""
-    return SYSTEM_PROMPT, {'type': 'object', **schema_extension(), 'additionalProperties': False}
+    """The user-only instructions and the corresponding native schema."""
+    return PROMPT, {
+        'type': 'object',
+        'properties': {'records': {'type': 'array', 'items': copy.deepcopy(RECORD_SCHEMA)}},
+        'required': ['records'],
+        'additionalProperties': False,
+    }
 
 
 def validate_review(value):
-    """A writer cannot execute user-facing actions; tolerate empty legacy no-ops."""
-    from .agent_protocol import ContractError, validate
-    parsed = validate(value, activity_memory=True, window_memory=True, require_memory=True)
-    if any(parsed.get(k) for k in ['speech', 'tasks', 'tools', 'preferences']):
-        raise ContractError('An independent record-writing call may output only memory', value)
-    return {'memory': parsed['memory']}
+    from .agent_protocol import ContractError
+    from .protocol_errors import describe_issues, schema_issues
+
+    issues = schema_issues(writer_contract()[1], value)
+    if issues:
+        raise ContractError(describe_issues(issues), value, issues)
+    return value
+
+
+RETIRED_FIELDS = frozenset({'memory', 'memory_update', 'memory_state', 'memory_request'})
+
+
+def activity_briefs(entries):
+    briefs = []
+    for entry in entries or []:
+        brief = {'id': entry['id'], 'activity': entry['activity']}
+        if 'time' in entry:
+            brief['time'] = copy.deepcopy(entry['time'])
+        briefs.append(brief)
+    return briefs
+
+
+def migrate_history(history):
+    """Read older checkpoints without replaying their retired prompt fields."""
+    for turn in history.turns:
+        for message in turn['messages']:
+            content = message['content']
+            if message['role'] == 'user' and content and isinstance(content, list):
+                block = content[0]
+                try:
+                    value = json.loads(block['text'])
+                except (KeyError, ValueError):
+                    continue
+                obsolete = RETIRED_FIELDS & value.keys()
+                if not obsolete and not ('activities' in value or 'resume' in value):
+                    continue
+                if 'memory' in value:
+                    value['profiles'] = value['memory']
+                if 'activities' in value:
+                    value['activities'] = activity_briefs(value['activities'])
+                if value.get('resume'):
+                    value.pop('recent_dialogue', None)
+                block['text'] = json.dumps({k: v for k, v in value.items()
+                    if k not in obsolete}, ensure_ascii=False, sort_keys=True)
+            elif message['role'] == 'assistant':
+                try:
+                    value = json.loads(content)
+                except ValueError:
+                    continue
+                if isinstance(value, dict) and RETIRED_FIELDS & value.keys():
+                    message['content'] = json.dumps({k: v for k, v in value.items()
+                        if k not in RETIRED_FIELDS}, ensure_ascii=False)
 
 
 def review_schema(normal_schema):
@@ -243,9 +298,8 @@ def normalize_records(records):
         if record or not removed:result.append(record)
     return result,changes
 
-ORDINARY_REPAIR = """This is an ordinary turn: use only the normal output_schema.
-Omit memory entirely, even memory:[]. No writing schema is active. Keep otherwise valid
-speech/tasks/tools; do not repeat already committed work. The previous review request has expired.
+ORDINARY_REPAIR = """Use only the normal output_schema. Keep otherwise valid speech, tasks and tools.
+Do not repeat already committed work.
 """
 
 

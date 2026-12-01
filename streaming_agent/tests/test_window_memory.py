@@ -11,6 +11,7 @@ from streaming_agent.agent_context import AgentConfig
 from streaming_agent.agent_protocol import ContractError, model_contract, validate
 from streaming_agent.foreground import ForegroundClient
 from streaming_agent.runtime import Session
+from streaming_agent.window_memory import RETIRED_FIELDS, review_request
 from streaming_agent.workers import Workers
 from .fixtures_react import Model, frame
 
@@ -36,7 +37,10 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
         path=self.root/str(len(self.resources));w=Workers({'runtime':vars(cfg)},path/'memory')
         def respond(d,n):
             if callback:return callback(d,n)
-            return {'memory':[{'id':'activity_1','place':'room','activity':'I sort objects'}] if not (d.get('memory_state') or {}).get('active_id') else []} if d.get('memory_update') else {}
+            if 'review_range' in d:
+                return {'records': [] if d['recorded_activity']['active_id'] else [
+                    {'id':'activity_1','place':'room','activity':'I sort objects'}]}
+            return {}
         m=client or Model(respond);s=Session('s',m,w,path/'trace',cfg)
         self.resources.append((s,w,m));return s,w,m
 
@@ -54,18 +58,22 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(s.memory_schedule.pending)
             for i,call in enumerate(m.calls):
                 d=observation(call)
-                self.assertEqual('memory_state' in d,i==0)
-                self.assertNotIn('memory',json.loads(call[-1]['content'][0]['text']))
+                self.assertFalse(RETIRED_FIELDS & d.keys())
+                self.assertEqual(d['tasks'], [])
             await self.feed(s,127 if batch==1 else 120,128,batch)
             self.assertEqual(len(m.calls),128//batch)
             self.assertEqual(len(m.memory_calls), 1)
-            self.assertEqual(observation(m.memory_calls[-1])['memory_update'],{'from_frame':'f0','through_frame':'f127'})
-            self.assertFalse(observation(m.calls[-1]).get('memory_update'))
+            self.assertEqual(observation(m.memory_calls[-1])['review_range'],{'from_frame':'f0','through_frame':'f127'})
+            self.assertFalse(RETIRED_FIELDS & observation(m.calls[-1]).keys())
             self.assertFalse(s.prompt.turns);self.assertFalse(s.memory_schedule.pending)
             a=next(n for n in w.memory._snapshot('s',127)['nodes'].values() if n['kind']=='activity')
             self.assertEqual(a['time_range'],[0,127]);self.assertEqual(len(a['frame_ids']),128)
             await self.feed(s,128,128+batch,batch)
-            d=observation(m.calls[-1]);self.assertTrue(d['resume']);self.assertIn('memory_state',d)
+            d=observation(m.calls[-1]);self.assertTrue(d['resume'])
+            self.assertEqual(d['activities'], [{
+                'id': 'activity_1', 'activity': 'I sort objects',
+                'time': {'video': {'start': 0, 'end': 127}},
+            }])
             self.assertNotIn('memory_tree',d);self.assertEqual(len(m.calls[-1]),2)
             self.assertEqual(w.memory._snapshot('s',135)['nodes'][a['id']]['time_range'],[0,127])
 
@@ -73,7 +81,7 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
         s,w,m=self.make(batch=1)
         await self.feed(s,0,3,final=True)
         self.assertEqual(len(m.calls),3);self.assertTrue(s.prompt.turns)
-        self.assertNotIn('memory_state',observation(m.calls[-1]))
+        self.assertFalse(RETIRED_FIELDS & observation(m.calls[-1]).keys())
         self.assertEqual(len(m.memory_calls), 0)
         self.assertEqual(set(s.memory_schedule.pending), {'f0', 'f1', 'f2'})
         self.assertEqual(w.memory._snapshot('s',2)['nodes'], {})
@@ -82,6 +90,12 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_pending_window_and_reviewed_database_restore_together(self):
         s,w,m=self.make(budget=4)
         await self.feed(s,0,2)
+        for turn in s.prompt.turns:
+            block = turn['messages'][0]['content'][0]
+            value = json.loads(block['text'])
+            value.update(memory_update=False, memory_state={'activity': None})
+            block['text'] = json.dumps(value)
+            turn['messages'][1]['content'] = '{"memory":[]}'
         await s.save_checkpoint(self.root/'checkpoint/latest.json')
         restored,store,model=self.make(budget=4)
         restored.restore_checkpoint(self.root/'checkpoint/latest.json')
@@ -90,10 +104,15 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.memory._snapshot('s',1)['nodes'],{})
         await self.feed(restored,2,4)
         self.assertEqual(len(model.calls),2)
+        for call in model.calls:
+            for message in call[1:]:
+                content = message['content']
+                value = json.loads(content[0]['text'] if isinstance(content, list) else content)
+                self.assertFalse(RETIRED_FIELDS & value.keys())
         self.assertEqual(len(store.memory._snapshot('s',3)['_frame_times']),4)
 
     async def test_exhausted_boundary_error_is_explicit_and_next_window_continues(self):
-        s,w,m=self.make(budget=2,callback=lambda d,n:{'memory':[{'id':'activity_1','place':'room','activity':'I read','entities':[{'name':'cup','frame_id':'invented'}]}]} if d.get('memory_update') else {})
+        s,w,m=self.make(budget=2,callback=lambda d,n:{'records':[{'id':'activity_1','place':'room','activity':'I read','entities':[{'name':'cup','frame_id':'invented'}]}]} if 'review_range' in d else {})
         await s.submit(frame=frame(0));await s.wait_idle()
         await s.submit(frame=frame(1));await s.wait_idle()
         self.assertEqual(s.last_decision['status'],'ok')
@@ -101,6 +120,30 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(w.memory._snapshot('s',1)['nodes'],{})
         self.assertTrue(any(e['event']=='memory_window_failed' for e in s.trace.events))
         await self.feed(s,2,3)
+
+    async def test_restore_iterative_checkpoint_reviews_only_new_frames_at_the_boundary(self):
+        session, workers, _ = self.make(budget=4)
+        await self.feed(session, 0, 2)
+        frames = list(session.memory_schedule.pending.values())
+        workers.memory.commit_activity_patches('s', [
+            {'id': 'activity_1', 'place': 'room', 'activity': 'I sort objects'},
+        ], frames, frames, 1, 'iterative-checkpoint')
+        session.memory_schedule.accept({'due': True, 'new': [], 'frames': frames})
+        session.memory_schedule.interval = 1
+        pointer = self.root / 'iterative/latest.json'
+        await session.save_checkpoint(pointer)
+
+        resumed, store, model = self.make(budget=4)
+        resumed.restore_checkpoint(pointer)
+        self.assertIsNone(resumed.memory_schedule.interval)
+        await self.feed(resumed, 2, 3)
+        self.assertFalse(model.memory_calls)
+        await self.feed(resumed, 3, 4)
+        self.assertEqual(len(model.memory_calls), 1)
+        self.assertEqual(observation(model.memory_calls[0])['review_range'],
+                         {'from_frame': 'f2', 'through_frame': 'f3'})
+        self.assertEqual(len(store.memory._snapshot('s', 3)['_frame_times']), 4)
+        self.assertFalse(resumed.prompt.turns)
 
     async def test_journal_is_not_extended_by_unreviewed_raw_frames_and_reads_need_no_mask(self):
         s,w,m=self.make(budget=4)
@@ -169,8 +212,10 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rejected_ordinary_turn_preserves_frames_for_boundary_review(self):
         def callback(d,n):
+            if 'review_range' in d:
+                return {'records':[{'id':'activity_1','place':'room','activity':'I read'}]}
             if n<=2:return {'memory':[{'activity':'I invent an event'}]}
-            return {'memory':[{'id':'activity_1','place':'room','activity':'I read'}]} if d.get('memory_update') else {}
+            return {}
         s,w,m=self.make(budget=2,callback=callback)
         await s.submit(frame=frame(0));await s.wait_idle()
         self.assertEqual(s.last_decision['status'],'skipped')
@@ -183,38 +228,45 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
         def handler(request):
             body=json.loads(request.content);calls.append(body)
             data=json.loads(next(m for m in reversed(body['messages']) if m['role']=='user')['content'][0]['text'])
-            value={'memory':[{'id':'activity_1','place':'room','activity':'I read'}]} if data.get('memory_update') else {'memory':[]}
+            value={'records':[{'id':'activity_1','place':'room','activity':'I read'}]} if 'review_range' in data else {}
             return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(value)},'finish_reason':'stop'}]})
         client=ForegroundClient({'base_url':'http://model.test/v1','model':'test','image_transport':'base64'})
         await client.chat.http.client.aclose();client.chat.http.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
         s,w,m=self.make(budget=4,client=client)
         await self.feed(s,0,4)
-        normal=[c for c in calls if 'Memory output_schema:' not in c['messages'][0]['content']]
-        writers=[c for c in calls if 'Memory output_schema:' in c['messages'][0]['content']]
+        normal=[c for c in calls if 'review_range' not in observation(c['messages'])]
+        writers=[c for c in calls if 'review_range' in observation(c['messages'])]
         self.assertEqual(len(normal),4); self.assertEqual(len(writers),1)
         self.assertTrue(all(c['messages'][0]==normal[0]['messages'][0] for c in normal))
-        self.assertNotEqual(writers[0]['messages'][0],normal[0]['messages'][0])
+        self.assertEqual(writers[0]['messages'][0],normal[0]['messages'][0])
+        self.assertEqual(writers[0]['messages'][:-1], normal[-1]['messages'][:-1])
         for a,b in zip(normal,normal[1:]):
             self.assertEqual(b['messages'][:len(a['messages'])],a['messages'])
         self.assertEqual(s.model_calls,{'foreground':4,'compaction':0,'memory':1})
         self.assertEqual(len([e for e in s.trace.events if e['event']=='memory_turn_committed']),1)
 
-    async def test_ordinary_tool_result_does_not_repeat_active_state(self):
-        def respond(d,n):
-            if n==1:return {'tasks':[{'op':'add','text':'Inspect this image','mode':'question'}],
-                'tools':[{'name':'image_crop','arguments':{'frame_id':'f0','bbox_1000':[0,0,1000,1000]}}]}
-            return {'speech':{'text':'Done'},'tasks':[{'op':'terminate'}]}
-        s,w,m=self.make(callback=respond)
-        await s.submit(frame=frame(0),text='Inspect this image');await s.wait_idle()
-        self.assertEqual(len(m.calls),2)
-        self.assertIn('memory_state',observation(m.calls[0]))
-        self.assertNotIn('memory_state',observation(m.calls[1]))
-        self.assertNotIn('memory_tree',observation(m.calls[1]))
-        self.assertFalse(any(e['event']=='memory_turn_committed' for e in s.trace.events))
+    async def test_ordinary_tool_result_carries_no_writing_fields(self):
+        def respond(data, turn):
+            if turn == 1:
+                return {'tools': [{'name': 'image_crop', 'arguments': {
+                    'frame_id': 'f0', 'bbox_1000': [0, 0, 1000, 1000],
+                }}]}
+            return {'speech': {'text': 'Done', 'focus': []}}
+
+        session, _, model = self.make(callback=respond)
+        await session.submit(frame=frame(0), text='Inspect this image')
+        await session.wait_idle()
+        await session.submit(video_time=0)
+        await session.wait_idle()
+        self.assertEqual(len(model.calls), 2)
+        receipt = observation(model.calls[1])
+        self.assertTrue(any(job['status'] == 'completed' for job in receipt['jobs']))
+        self.assertFalse(RETIRED_FIELDS & receipt.keys())
+        self.assertFalse(model.memory_calls)
 
     def test_contract_omits_memory_except_at_request_and_keeps_wire_schema_optional(self):
         validate({},window_memory=True,activity_memory=True)
-        self.assertNotIn('memory',validate({'memory':[]},window_memory=True,activity_memory=True))
+        with self.assertRaises(ContractError):validate({'memory':[]},window_memory=True,activity_memory=True)
         with self.assertRaises(ContractError):validate({'memory':[{'activity':'I write too early'}]},window_memory=True,activity_memory=True)
         with self.assertRaises(ContractError):validate({},window_memory=True,activity_memory=True,require_memory=True)
         prompt,schema=model_contract({'features':{'hierarchical_memory':True,'activity_memory':True,'window_memory':True}})
@@ -222,5 +274,4 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('memory',schema['required'])
         self.assertIn('first-person',prompt)
         self.assertNotIn('Do not inventory',prompt)
-        from streaming_agent.window_memory import review_request
         self.assertIn('Do not inventory',review_request()['instruction'])

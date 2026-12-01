@@ -9,7 +9,9 @@ from jsonschema import Draft202012Validator
 
 from streaming_agent.agent_protocol import model_contract
 from streaming_agent.foreground import ForegroundClient, observation_message
+from streaming_agent.real_time import epoch
 from streaming_agent.window_memory import review_request, writer_contract
+from .fixtures_react import frame
 
 
 TOOLS = {'memory_retrieve', 'memory_browse', 'memory_inspect',
@@ -53,7 +55,7 @@ class SessionPromptTests(unittest.TestCase):
         self.assertIn('preferences', schema['properties'])
         self.assertIn('ASR', prompt)
         self.assertIn('audio segments by segment_id', prompt)
-        self.assertIn('Use the harness real_time', prompt)
+        self.assertIn('Use the ISO 8601 time on observations and frame labels', prompt)
         self.assertNotIn('Infer dates/times from video clues only', prompt)
 
 
@@ -65,15 +67,46 @@ class SessionPromptWireTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(client.close)
         return client
 
+    async def test_tool_image_uses_its_capture_time_with_the_same_wire_format(self):
+        calls = []
+
+        def handler(request):
+            calls.append(json.loads(request.content))
+            return httpx.Response(200, json={'choices': [{'message': {'content': '{}'}, 'finish_reason': 'stop'}]})
+
+        client = await self.client(handler)
+        settings = {'features': {**FEATURES, 'real_time_injection': True},
+                    'enabled_tools': ['memory_inspect', 'image_crop']}
+        source = {'role': 'system', 'content': 'Session settings: ' + json.dumps(settings)}
+        earlier = '2026-01-01T08:00:01+08:00'
+        latest = '2026-01-01T08:00:20+08:00'
+        saved = {**frame(1).to_dict(), 'id': 'crop1', 'source_frame_id': 'f1'}
+        original = observation_message({
+            'time': 3, 'real_time': {'capture_time': latest, 'timezone': 'Asia/Shanghai', 'source': 'real'},
+            'jobs': [{'id': 'tool_1', 'kind': 'image_crop', 'video_time': 3, 'status': 'completed',
+                      'result': {'frames': [{'id': 'crop1', 'video_time': 1, 'source_frame_id': 'f1'}]}}],
+        }, [saved], capture_times={'f1': epoch(earlier)})
+        await client.act([source, original])
+        content = calls[0]['messages'][-1]['content']
+        value = json.loads(content[0]['text'])
+        self.assertEqual(value['time'], latest)
+        self.assertNotIn('real_time', value)
+        self.assertEqual(value['jobs'][0]['time'], latest)
+        self.assertEqual(value['jobs'][0]['result']['frames'],
+                         [{'id': 'crop1', 'source_frame_id': 'f1', 'time': earlier}])
+        self.assertEqual(content[1]['text'], f'Frame crop1, time {earlier}')
+        self.assertEqual(set(content[2]), {'type', 'image_url'})
+        self.assertEqual(json.loads(original['content'][0]['text'])['time'], 3)
+
     async def test_internal_settings_never_reach_normal_or_writer_and_prefix_remains_stable(self):
         calls = []
 
         def handler(request):
             body = json.loads(request.content)
             calls.append(body)
-            writer = 'Memory output_schema:' in body['messages'][0]['content']
+            writer = 'review_range' in json.loads(body['messages'][-1]['content'][0]['text'])
             return httpx.Response(200, json={'choices': [{'message': {
-                'content': json.dumps({'memory': []} if writer else {})}, 'finish_reason': 'stop'}]})
+                'content': json.dumps({'records': []} if writer else {})}, 'finish_reason': 'stop'}]})
 
         client = await self.client(handler, output_format='json_schema')
         settings = {'features': copy.deepcopy(FEATURES), 'enabled_tools': ['image_crop'],
@@ -86,7 +119,7 @@ class SessionPromptWireTests(unittest.IsolatedAsyncioTestCase):
         settings['limits']['tools'] = 99
         await client.act([carrier(), *history, observation_message({'time': 2})])
         await client.memorize([carrier(), *history, observation_message({'time': 2,
-            'memory_update': {'from_frame': 'f0', 'through_frame': 'f1'}, 'memory_request': review_request()})])
+            'review_range': {'from_frame': 'f0', 'through_frame': 'f1'}, **review_request()})])
         for call in calls:
             wire = json.dumps(call)
             for text in ['Session settings:', 'enabled_tools', 'active_tasks', 'autonomous_turns',
@@ -97,9 +130,9 @@ class SessionPromptWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]['response_format']['json_schema']['schema'], model_contract(settings)[1])
         writer = calls[2]
         self.assertEqual(writer['response_format']['json_schema']['schema'], writer_contract()[1])
-        for name in TOOLS:
-            self.assertNotRegex(writer['messages'][0]['content'], r'\b' + name + r'\b')
-        self.assertNotIn('Task mode selection', writer['messages'][0]['content'])
+        self.assertEqual(writer['messages'][0], calls[0]['messages'][0])
+        self.assertNotIn('Do not inventory', writer['messages'][0]['content'])
+        self.assertIn('Do not inventory', json.loads(writer['messages'][-1]['content'][0]['text'])['instruction'])
 
     async def test_custom_system_instructions_are_preserved(self):
         calls = []

@@ -19,15 +19,17 @@ def bind_actions(session, output, data, snapshot=None):
     """
     value = copy.deepcopy(
         validate(output, defer_tool_arguments=True,
-                 require_memory=bool(data.get('memory_update')) if getattr(session,'window_memory',False) else session.hierarchy,
+                 require_memory=not getattr(session,'end_of_stream',False) and (
+                     bool(data.get('memory_update')) if getattr(session,'window_memory',False) else session.hierarchy),
                  window_memory=getattr(session,'window_memory',False),
-                 activity_memory=getattr(session,'activity_memory',False))
+                 activity_memory=getattr(session,'activity_memory',False),
+                 end_of_stream=getattr(session,'end_of_stream',False))
     )
     memory_calls = bind_recordings(session, value, snapshot or {}, data)
     sources = [u for u in data["user_inputs"] if not u["processed"]]
     source = sources[-1] if sources else None
     known = copy.deepcopy(session.instructions)
-    new_ids, controlled, focused, terminations, waits = [], [], [], [], []
+    new_ids, controlled, terminations, waits = [], [], [], []
     bound_ops = []
 
     def select(explicit=None, *, include_inactive=False):
@@ -37,8 +39,6 @@ def bind_actions(session, output, data, snapshot=None):
                     f"Unknown task {explicit}; use an existing task ID or put add with this ID before the operation in this response"
                 )
             return explicit
-        if len(focused) == 1:
-            return focused[0]
         if len(new_ids) == 1:
             return new_ids[0]
         if len(new_ids) > 1:
@@ -100,10 +100,7 @@ def bind_actions(session, output, data, snapshot=None):
         else:
             tid = op["task_id"] = select(op.get("task_id"), include_inactive=True)
             op["revision"] = known[tid]["revision"]
-            if name == "focus":
-                if tid not in focused:
-                    focused.append(tid)
-            elif name in {"terminate", "wait_for_user"}:
+            if name in {"terminate", "wait_for_user"}:
                 if tid in terminations or tid in waits:
                     raise ValueError(
                         "Only one terminate/wait_for_user operation per task per turn"
@@ -118,27 +115,14 @@ def bind_actions(session, output, data, snapshot=None):
                 )
         bound_ops.append(op)
 
-    # Explicit task focus is the only model-selected reply scope. In the common
-    # single-task case the harness supplies it, including a just-created task.
-    active = {tid for tid, task in known.items() if task["status"] == "active"}
-    if focused:
-        speech_tasks = focused
-    elif (terminations or waits) and value["speech"].strip():
-        speech_tasks = terminations + waits
-    elif new_ids:
-        speech_tasks = new_ids
-    elif len(set(controlled) & active) == 1:
-        speech_tasks = list(set(controlled) & active)
-    elif data.get("focus_task_id") in active:
-        speech_tasks = [data["focus_task_id"]]
-    elif len(active) == 1:
-        speech_tasks = list(active)
-    else:
-        speech_tasks = []
-    if not value["speech"].strip():
-        speech_tasks = []
-    # Without an explicit/unambiguous task scope, speech is a standalone reply.
-    # Choosing to speak does not require inventing or editing a user task.
+    # Reply attribution is exclusively model-selected. Task edits, the input
+    # focus hint and the number of active tasks never assign a reply scope.
+    speech_tasks = list(value["speech"]["focus"])
+    for tid in speech_tasks:
+        if tid not in known:
+            raise ValueError(f"speech.focus contains unknown task {tid}; add it earlier in this response or use an existing task ID")
+        if known[tid]["status"] != "active":
+            raise ValueError(f"speech.focus task {tid} is not active; resume/update it before replying")
 
     for preference in value["preferences"]:
         attach_source(preference, user_fact=True)
@@ -164,7 +148,7 @@ def bind_actions(session, output, data, snapshot=None):
                 call["task_id"] = None
         else:
             call["task_id"] = None
-        # Dependencies are represented by successive ReAct iterations. No DAG
+        # Dependencies are represented by successive external observations. No DAG
         # with model-maintained job identity is exposed in the public protocol.
         call["depends_on"] = []
     value["tasks"] = bound_ops

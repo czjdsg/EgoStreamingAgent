@@ -148,7 +148,7 @@ async def settle(session, timeout):
     """The replay consumer explicitly acknowledges text it consumed, not audio playback."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not await session.wait_idle(max(0, deadline - time.monotonic())):
+        if not await session.wait_idle(max(0, deadline - time.monotonic()), include_tools=False):
             return False
         if session.last_decision and session.last_decision["status"] == "error":
             return False

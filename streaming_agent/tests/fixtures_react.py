@@ -27,23 +27,26 @@ def frame(t):
 
 
 class SpeechIntent(dict):
-    """Fixture convenience: task scope/completion are emitted as task operations."""
+    """Fixture convenience for explicitly declared reply scope/completion."""
 
     def __init__(self, text, tids=None, complete=None):
-        super().__init__(text=text)
+        super().__init__(text=text, focus=list(dict.fromkeys([*(tids or []), *(complete or [])])))
         self.targets, self.finish = tids or [], complete or []
 
 
 def output(**changes):
     speech = changes.pop("speech", "")
+    explicit_focus = changes.pop("focus", None)
     tasks = list(changes.pop("tasks", []))
-    targets = getattr(speech, "targets", [])
-    tasks += [{"op": "focus", "task_id": tid} for tid in targets]
     tasks += [
         {"op": "terminate", "task_id": tid} for tid in getattr(speech, "finish", [])
     ]
-    if isinstance(speech,dict) and set(speech)=={'text'}:
-        speech=speech['text']
+    if isinstance(speech, str):
+        speech = {"text": speech, "focus": list(explicit_focus or [])}
+    elif isinstance(speech, dict):
+        speech = copy.deepcopy(speech)
+        if explicit_focus is not None:
+            speech['focus'] = list(explicit_focus)
     return {
         "speech": speech,
         "tasks": tasks,
@@ -101,12 +104,12 @@ class Model:
             return result
         # Existing scripted callbacks share visual-record fixtures; the two
         # model roles still return separate action and record envelopes.
-        records = result.get('memory') if isinstance(result, dict) else None
+        records = result.get('records') if isinstance(result, dict) else None
         if records is None:
-            state = data.get('memory_state') or {}
+            state = data.get('recorded_activity') or {}
             records = [] if state.get('active_id') or state.get('activity') else [
                 {'id': 'activity_1', 'place': None, 'activity': 'I observe the current scene'}]
-        return {'memory': records}
+        return {'records': records}
 
     async def compact(self, messages):
         self.compacts.append(copy.deepcopy(messages))

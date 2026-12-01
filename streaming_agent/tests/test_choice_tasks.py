@@ -151,7 +151,7 @@ class ChoiceRuntimeTests(unittest.IsolatedAsyncioTestCase):
         await s.submit(frame=frame(0), text=REQUEST)
         await s.wait_idle()
         await s.save_checkpoint(self.root / 'checkpoint/latest.json')
-        restored, _, model = self.session(lambda d, n: output(tasks=[{'op': 'resume'}, {'op': 'terminate', 'task_id': 'T1'}], speech=say('A')))
+        restored, _, model = self.session(lambda d, n: output(tasks=[{'op': 'resume'}, {'op': 'terminate', 'task_id': 'T1'}], speech=say('A',tids=['T1'])))
         restored.restore_checkpoint(self.root / 'checkpoint/latest.json')
         self.assertEqual(restored.instructions['T1']['options'], OPTIONS)
         await restored.submit(text='Continue.', frame=frame(1))
@@ -181,7 +181,7 @@ class ChoiceRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_paraphrased_choice_answers_in_one_call_without_source_comparison(self):
         item=choice(text='Locate the purple parcel; answer with a letter.',
             options={'A':'table','B':'shelf','C':'drawer','D':'floor'})
-        s,_,model=self.session(lambda d,n:output(tasks=[copy.deepcopy(item),{'op':'terminate','task_id':'T1'}],speech=say('B')))
+        s,_,model=self.session(lambda d,n:output(tasks=[copy.deepcopy(item),{'op':'terminate','task_id':'T1'}],speech=say('B',tids=['T1'])))
         await s.submit(frame=frame(0),text=REQUEST);await s.wait_idle()
         self.assertEqual(len(model.calls),1)
         self.assertEqual(s.last_decision['status'],'ok',s.last_decision)
@@ -218,11 +218,13 @@ class ChoiceRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_choice_uses_question_event_and_needs_no_trigger(self):
         def respond(data, n):
-            return output(tasks=[choice()]) if n == 1 else output(tasks=[{'op': 'terminate', 'task_id': 'T1'}], speech=say('B'))
+            return output(tasks=[choice()]) if n == 1 else output(tasks=[{'op': 'terminate', 'task_id': 'T1'}], speech=say('B',tids=['T1']))
         s, _, model = self.session(respond)
         await s.submit(frame=frame(0), text=REQUEST)
         await s.wait_idle()
         self.assertEqual(s.instructions['T1']['kind'], 'question')
+        self.assertEqual(len(model.calls), 1)
+        await s.submit(frame=frame(1))
         self.assertEqual(len(model.calls), 2)
         self.assertEqual(s.jobs['reply_1']['result']['text'], 'B')
         await s.acknowledge('reply_1')

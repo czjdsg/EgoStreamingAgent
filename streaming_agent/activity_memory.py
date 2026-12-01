@@ -176,7 +176,7 @@ class ActivityMemory(ActivityIdPatches,ActivityKeyframes,ActivityEvidence,Eviden
                           key=lambda n:(n['time_range'][0],n['id']))
         return [{'id':a['id'],'time_range':list(a['time_range']),
                  'place':graph['places'].get(a.get('place_id'),{}).get('label'),
-                 'activity':a['label']} for a in activities]
+                 'activity':a['label'],'time':self._activity_time(a)} for a in activities]
 
     def validate_call(self,kind,session,args,frames,cutoff,known_ids=None,*,record_schema=None):
         if kind=='memory_record':
@@ -546,6 +546,16 @@ class ActivityMemory(ActivityIdPatches,ActivityKeyframes,ActivityEvidence,Eviden
         if root:result['node']=self._context(g,root)
         return result
 
+    def _activity_time(self, activity):
+        start, end = activity['time_range']
+        bounds = {'video': {'start': start, 'end': end}}
+        if activity.get('absolute_time_range'):
+            start, end = activity['absolute_time_range']
+            bounds['absolute'] = {'start': iso(start, self.clock['zone']),
+                                  'end': iso(end, self.clock['zone'])}
+            bounds['source'] = self.clock['source']
+        return bounds
+
     def _entry(self,graph,activity,*,matches=None):
         a=activity;place=graph['places'].get(a.get('place_id'))
         interactions=[]
@@ -563,12 +573,8 @@ class ActivityMemory(ActivityIdPatches,ActivityKeyframes,ActivityEvidence,Eviden
         entities=[{'id':e['id'],'name':e['label'],'frame_ids':e.get('_activity_frames',{}).get(a['id'],[f for f in e['frame_ids'] if f in a['frame_ids']])}
                   for e in (graph['entities'][i] for i in a['entity_ids'])
                   if matches is None or e['id'] in matches.get('entity',())]
-        time={'video':{'start':a['time_range'][0],'end':a['time_range'][1]}}
-        if a.get('absolute_time_range'):
-            time['absolute']={k:iso(v,self.clock['zone']) for k,v in zip(['start','end'],a['absolute_time_range'])}
-            time['source']=self.clock['source']
         return {'id':a['id'],'place':place['label'] if place else None,
-                'activity':a['label'],'time':time,
+                'activity':a['label'],'time':self._activity_time(a),
                 **({'interactions':interactions} if matches is None or 'interaction' in matches else {}),
                 **({'entities':entities} if matches is None or 'entity' in matches else {}),
                 'frame_count':len(a['frame_ids']),'closed':a['closed'],'time_owner':'harness'}

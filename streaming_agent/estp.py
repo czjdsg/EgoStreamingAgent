@@ -226,36 +226,38 @@ class SequentialVideo:
         self.cap.release()
 
 
-async def drain(session, timeout):
+async def drain(session, timeout, *, on_delivery=None):
     replies = []
-    deadline = time.monotonic() + timeout
+    deadline = None if timeout is None else time.monotonic() + timeout
     for _ in range(session.config.max_result_turns + 2):
-        if not await session.wait_idle(max(0, deadline - time.monotonic())):
+        remaining = None if deadline is None else max(0, deadline - time.monotonic())
+        if not await session.wait_idle(remaining, include_tools=False):
             raise TimeoutError("ESTP model/tools exceeded sample budget")
-        if session.last_decision and session.last_decision["status"] == "error":
-            raise HarnessError(
-                session.last_decision.get("error_code", "foreground_error"),
-                session.last_decision["error"],
-            )
         ready = [
             j
             for j in session.jobs.values()
             if j["kind"] == "answer" and j["status"] == "ready"
         ]
-        if not ready:
-            return replies
         for job in ready:
             # Record every delivered utterance without model-selected speech labels.
             # Silence has no answer job. Never substitute a model-mentioned historical time.
-            replies.append(
-                {
-                    "role": "assistant",
-                    "content": job["result"]["text"],
-                    "time": job["video_time"],
-                    "job_id": job["id"],
-                }
-            )
+            reply = {
+                "role": "assistant",
+                "content": job["result"]["text"],
+                "time": job["video_time"],
+                "job_id": job["id"],
+            }
             await session.acknowledge(job["id"])
+            replies.append(reply)
+            if on_delivery is not None:
+                await on_delivery(reply)
+        if session.last_decision and session.last_decision["status"] == "error":
+            raise HarnessError(
+                session.last_decision.get("error_code", "foreground_error"),
+                session.last_decision["error"],
+            )
+        if not ready:
+            return replies
     raise RuntimeError("ESTP reply delivery loop did not settle")
 
 
@@ -273,6 +275,7 @@ async def run_sample(
         "status": "running",
         "observations": [],
         "inference_seconds": 0.0,
+        "sample_budget_seconds": timeout,
         "audio": "disabled",
     }
     prediction = {"id": item["id"], "key": item["key"], "utterances": []}
@@ -342,13 +345,25 @@ async def run_sample(
         session = Session(
             "sample", foreground, workers, directory / "trace", config, profiles=profile
         )
+
+        def save_progress():
+            report.update(session.skip_report())
+            dump(directory / 'prediction.json', prediction)
+            dump(directory / 'progress.json', report)
+
+        async def persist_delivery(reply):
+            prediction['utterances'].append(reply)
+            if report.get('tool_tail', {}).get('status') == 'running':
+                report['tool_tail']['utterances'].append(reply)
+            save_progress()
+
         for index, observation in enumerate(plan):
             if max_observations is not None and index >= max_observations:
                 report["status"] = "preflight_partial"
                 break
             frames = reader.load(observation["frames"])
-            remaining = timeout - report["inference_seconds"]
-            if remaining <= 0:
+            remaining = None if timeout is None else timeout - report["inference_seconds"]
+            if remaining is not None and remaining <= 0:
                 raise TimeoutError("Per-sample inference budget exhausted")
             started = time.monotonic()
             try:
@@ -358,11 +373,13 @@ async def run_sample(
                         text=observation["text"],
                         video_time=observation["time"],
                         request_id=f"observation-{index}",
+                        end_of_stream=index == len(plan) - 1,
                     )
-                    replies = await drain(session, remaining)
+                    replies = await drain(session,
+                        None if remaining is None else remaining - (time.monotonic() - started),
+                        on_delivery=persist_delivery)
             finally:
                 report["inference_seconds"] += time.monotonic() - started
-            prediction["utterances"].extend(replies)
             report.update(session.skip_report())
             report["observations"].append(
                 {
@@ -376,9 +393,32 @@ async def run_sample(
                     "elapsed_seconds": time.monotonic() - started,
                 }
             )
-            dump(directory / "prediction.json", prediction)
-            dump(directory / "progress.json", report)
+            save_progress()
         else:
+            tail_start = time.monotonic()
+            tail_base_turns = session.turn_count
+            inference_before_tail = report['inference_seconds']
+            remaining = None if timeout is None else timeout - inference_before_tail
+            report['tool_tail'] = {'status': 'running', 'rounds': 0, 'utterances': []}
+
+            async def finish_round(remaining):
+                report['tool_tail']['rounds'] = session.turn_count - tail_base_turns
+                try:
+                    await drain(session, remaining, on_delivery=persist_delivery)
+                finally:
+                    report['inference_seconds'] = inference_before_tail + time.monotonic() - tail_start
+                    save_progress()
+
+            try:
+                result = await session.finish_stream(timeout=remaining, on_round=finish_round)
+                report['tool_tail'].update(result)
+            except Exception as exc:
+                report['tool_tail'].update(status='failed', error=f'{type(exc).__name__}: {exc}')
+                raise
+            finally:
+                report['inference_seconds'] = inference_before_tail + time.monotonic() - tail_start
+                report['tool_tail']['elapsed_seconds'] = time.monotonic() - tail_start
+                save_progress()
             report["status"] = "completed"
     except Exception as exc:
         report.update(

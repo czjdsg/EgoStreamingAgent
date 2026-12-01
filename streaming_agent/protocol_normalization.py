@@ -27,7 +27,6 @@ def normalize_foreground(value):
     if not isinstance(value, dict):
         return value, []
     result, changes = copy.deepcopy(value), []
-    supplied_root_fields = set(result)
 
     def move(source, key, target, target_key, path):
         if key in source and (
@@ -41,21 +40,8 @@ def normalize_foreground(value):
             result[key] = []
             changes.append({"operation": "default_empty_actions", "path": key})
     if "speech" not in result:
-        result["speech"] = ""
+        result["speech"] = {"text": "", "focus": []}
         changes.append({"operation": "default_empty_speech", "path": "speech"})
-    speech = result.get("speech")
-    if isinstance(speech, dict):
-        for key in ("tasks", "tools", "preferences"):
-            if key in speech and (
-                key not in supplied_root_fields or result.get(key) == speech[key]
-            ):
-                result[key] = speech.pop(key)
-                changes.append(
-                    {"operation": "lift_explicit_action_list", "path": "speech." + key}
-                )
-        if set(speech) == {"text"} and isinstance(speech["text"], str):
-            result["speech"] = speech["text"]
-            changes.append({"operation": "unwrap_speech_text", "path": "speech"})
     if not isinstance(result["tools"], list):
         return result, changes
     for index, call in enumerate(result["tools"]):

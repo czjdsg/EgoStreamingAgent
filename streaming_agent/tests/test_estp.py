@@ -1,9 +1,14 @@
 import copy
+import asyncio
+import json
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from ..estp import sample_boundary, observations, drain
+from ..estp import sample_boundary, observations, drain, run_sample
 from ..estp_scoring import load_official, evaluate_case, aggregate
+from .fixtures_react import Model, Workers, frame, output
 
 
 def sample():
@@ -81,10 +86,100 @@ class ESTPReplyTests(unittest.IsolatedAsyncioTestCase):
                 max_result_turns=4
             last_decision={'status':'ok'}
             jobs={'r':{'id':'r','kind':'answer','status':'ready','reply_kind':'final','video_time':9.5,'result':{'text':'I saw it at 2 seconds.'}}}
-            async def wait_idle(self,timeout):return True
+            waits=[]
+            async def wait_idle(self,timeout,*,include_tools=True):
+                self.waits.append(include_tools)
+                return True
             async def acknowledge(self,id):self.jobs[id]['status']='delivered'
-        result=await drain(Fake(),10)
+        session=Fake()
+        result=await drain(session,10)
         self.assertEqual(result[0]['time'],9.5)
+        self.assertEqual(session.waits,[False,False])
+
+    async def test_ready_delivery_is_persisted_before_foreground_error(self):
+        class Fake:
+            class config:
+                max_result_turns=4
+            last_decision={'status':'error','error':'tail failed','error_code':'foreground_error'}
+            jobs={'r':{'id':'r','kind':'answer','status':'ready','video_time':9.5,'result':{'text':'Final view'}}}
+            async def wait_idle(self,timeout,*,include_tools=True):return True
+            async def acknowledge(self,id):self.jobs[id]['status']='delivered'
+        delivered=[]
+        async def persist(reply):delivered.append(reply)
+        with self.assertRaisesRegex(RuntimeError,'tail failed'):
+            await drain(Fake(),None,on_delivery=persist)
+        self.assertEqual([r['content'] for r in delivered],['Final view'])
+
+
+class ESTPToolTailTests(unittest.IsolatedAsyncioTestCase):
+    async def run_tail(self,root,*,max_observations=None,failure=False):
+        class Reader:
+            fps=1.0
+            nframes=3
+            def __init__(self,path):pass
+            def load(self,steps):return [frame(step['index']) for step in steps]
+            def close(self):pass
+        class OfflineModel(Model):
+            async def close(self):pass
+        class OfflineWorkers(Workers):
+            async def close(self):pass
+            async def run(self,kind,payload):
+                await asyncio.sleep(.01)
+                return await super().run(kind,payload)
+        def respond(data,n):
+            if n==1:
+                return output(tasks=[{'op':'add','task_id':'G','text':'Watch','mode':'guidance'}])
+            if n in {3,4}:
+                return output(speech='Intermediate' if n==4 else '',focus=['G'] if n==4 else [],
+                    tools=[{'name':'delegate','arguments':{'instruction':'Inspect final view'}}])
+            if n==5:
+                return {'speech':{'text':123,'focus':['G']}} if failure else output(speech='Final answer',focus=['G'])
+            return output()
+        model=OfflineModel(respond);workers=OfflineWorkers()
+        item={'id':'tail','key':'sq|v|c|0','subset':'sq','video_path':'unused.mp4',
+              'start':0.,'end':2.,'questions':[{'time':0.,'text':'Watch'}],
+              'boundary_policy':'official_native_frame_by_frame'}
+        settings={'foreground':{'model':'scripted'},'sampling':{'fps':1},'runtime':{
+            'input_buffer_frames':1,'context_frame_budget':3,'observation_interval':0,
+            'visual_memory_enabled':False,'profile_memory_enabled':False,
+            'skip_invalid_turns':False,'max_attempts':1,
+            'model_timeout':None,'worker_timeout':None}}
+        with patch('streaming_agent.estp.SequentialVideo',Reader), \
+             patch('streaming_agent.estp.ForegroundClient',return_value=model), \
+             patch('streaming_agent.estp.Workers',return_value=workers):
+            prediction,report=await run_sample(item,settings,root,timeout=None,max_observations=max_observations)
+        self.assertEqual(json.loads((root/'prediction.json').read_text()),prediction)
+        return prediction,report,model,workers
+
+    async def test_tail_replies_use_last_video_time_and_add_no_observations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prediction,report,model,workers=await self.run_tail(Path(directory))
+            self.assertEqual(report['status'],'completed',report)
+            self.assertEqual([(r['content'],r['time']) for r in prediction['utterances']],
+                             [('Intermediate',2.),('Final answer',2.)])
+            self.assertEqual(report['tool_tail']['rounds'],2)
+            self.assertEqual(len(report['observations']),3)
+            self.assertEqual(len(model.calls),5)
+            self.assertEqual(model.memory_calls,[])
+            self.assertEqual(len(workers.calls),2)
+            self.assertIsNone(report['sample_budget_seconds'])
+
+    async def test_partial_preflight_does_not_mark_or_drain_the_stream_end(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prediction,report,model,workers=await self.run_tail(Path(directory),max_observations=2)
+            self.assertEqual(report['status'],'preflight_partial',report)
+            self.assertNotIn('tool_tail',report)
+            self.assertEqual(len(report['observations']),2)
+            self.assertEqual(len(model.calls),2)
+            self.assertEqual(prediction['utterances'],[])
+            self.assertEqual(workers.calls,[])
+
+    async def test_tail_error_preserves_already_delivered_utterance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prediction,report,_,_=await self.run_tail(Path(directory),failure=True)
+            self.assertEqual(report['status'],'failed',report)
+            self.assertEqual([r['content'] for r in prediction['utterances']],['Intermediate'])
+            self.assertEqual(report['tool_tail']['status'],'failed')
 
 
 class ESTPOfficialMetricTests(unittest.TestCase):

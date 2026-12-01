@@ -36,13 +36,18 @@ class PrettySchemaTests(unittest.TestCase):
             text = pretty_schema(schema)
             for keyword in ['minLength', 'maxLength', 'pattern']:
                 self.assertNotIn('"' + keyword + '":', text)
-        self.assertEqual(json.loads(pretty_schema(normal))['properties']['speech'], {'type': 'string'})
+        speech = json.loads(pretty_schema(normal))['properties']['speech']
+        self.assertEqual(speech['type'], 'object')
+        self.assertEqual(set(speech['properties']), {'text', 'focus'})
+        self.assertEqual(speech['properties']['text'], {'type': 'string'})
+        self.assertEqual(speech['properties']['focus']['uniqueItems'], True)
+        self.assertEqual(normal['properties']['tools']['maxItems'], 1)
         self.assertNotIn('maxLength', normal['properties']['speech'])
         invalid_id = {'tasks': [{'op': 'terminate', 'task_id': 'not a valid id'}]}
         self.assertTrue(Draft202012Validator(display_schema(normal)).is_valid(invalid_id))
         self.assertFalse(Draft202012Validator(normal).is_valid(invalid_id))
         shown = display_schema(writer)
-        representatives = shown['properties']['memory']['items']['properties']['interactions']['items']['properties']['representative_frame_ids']
+        representatives = shown['properties']['records']['items']['properties']['interactions']['items']['properties']['representative_frame_ids']
         self.assertEqual(representatives['maxItems'], 3)
 
     def test_displayed_schema_accepts_and_rejects_the_same_task_and_tool_shapes(self):
@@ -66,13 +71,13 @@ class PrettySchemaTests(unittest.TestCase):
         names = {s['properties']['name']['const'] for s in shown['properties']['tools']['items']['oneOf']}
         self.assertEqual(names, {'image_crop'})
 
-    def test_writer_schema_is_separate_and_not_repeated_in_the_request(self):
+    def test_writer_schema_is_only_in_the_review_request(self):
         shown = json.loads(pretty_schema(writer_contract()[1]))
-        self.assertEqual(set(shown['properties']), {'memory'})
-        self.assertEqual(shown['required'], ['memory'])
-        interaction = shown['properties']['memory']['items']['properties']['interactions']['items']
+        self.assertEqual(set(shown['properties']), {'records'})
+        self.assertEqual(shown['required'], ['records'])
+        interaction = shown['properties']['records']['items']['properties']['interactions']['items']
         self.assertEqual(interaction['properties']['representative_frame_ids']['maxItems'], 3)
-        self.assertEqual(set(review_request()), {'instruction'})
+        self.assertEqual(review_request()['output_schema'], shown)
 
 
 class PrettyWireTests(unittest.IsolatedAsyncioTestCase):
@@ -82,9 +87,9 @@ class PrettyWireTests(unittest.IsolatedAsyncioTestCase):
         def handle(request):
             body = json.loads(request.content)
             calls.append(body)
-            writer = 'Memory output_schema:' in body['messages'][0]['content']
+            writer = 'review_range' in json.loads(body['messages'][-1]['content'][0]['text'])
             return httpx.Response(200, json={'choices': [{'message': {
-                'content': json.dumps({'memory': []} if writer else {})}, 'finish_reason': 'stop'}]})
+                'content': json.dumps({'records': []} if writer else {})}, 'finish_reason': 'stop'}]})
 
         client = ForegroundClient({'model': 'test', 'base_url': 'http://model.invalid/v1',
                                    'output_format': 'json_schema'})
@@ -94,19 +99,19 @@ class PrettyWireTests(unittest.IsolatedAsyncioTestCase):
         try:
             await client.act([settings, observation_message({'time': 1})])
             await client.memorize([settings, observation_message({'time': 1,
-                'memory_update': {'from_frame': 'f0', 'through_frame': 'f1'},
-                'memory_request': review_request()})])
+                'review_range': {'from_frame': 'f0', 'through_frame': 'f1'}, **review_request()}, indent=2)])
         finally:
             await client.close()
         expected = [model_contract(SETTINGS)[1], writer_contract()[1]]
         for body, schema in zip(calls, expected):
             self.assertEqual(body['response_format']['json_schema']['schema'], schema)
             system = body['messages'][0]['content']
-            marker = 'Memory output_schema:' if 'Memory output_schema:' in system else 'Normal output_schema:'
-            text = system.split(marker, 1)[1].split('\nSession settings: ', 1)[0].strip()
-            self.assertEqual(json.loads(text), display_schema(schema))
-            self.assertEqual(text, pretty_schema(schema))
+            text = system.split('Normal output_schema:', 1)[1].strip()
+            self.assertEqual(text, pretty_schema(expected[0]))
             self.assertNotIn('Session settings:', system)
+        writer_user = calls[-1]['messages'][-1]['content'][0]['text']
+        self.assertIn('\n  "output_schema": {', writer_user)
+        self.assertEqual(json.loads(writer_user)['output_schema'], display_schema(expected[1]))
 
     async def test_pretty_schema_does_not_relax_output_validation(self):
         client = ForegroundClient({'model': 'test', 'base_url': 'http://model.invalid/v1'})

@@ -24,8 +24,10 @@ MCQ_INSTRUCTIONS = (
     'Observe one continuous first-person recording; stay silent between arriving questions. '
     'Register each as a separate mode=choice task with a new task_id; preserve the full '
     'question/requirements and ALL labeled options, including labels beyond D (up to J). '
-    'Use current context and earlier evidence as needed; tool rounds stay at the question cutoff. '
-    'Submit one option label in speech with terminate(task_id) in the SAME response; '
+    'Use current context and earlier evidence as needed. Call at most one tool in a response; '
+    'tool results become available on the next external observation as the video continues. '
+    'Submit one option label in speech.text and that task_id in speech.focus, '
+    'with terminate(task_id) in the SAME response; '
     'the first submission is final. Then continue observing; never anticipate later questions '
     'or reuse another question task.'
 )
@@ -275,7 +277,15 @@ async def run_recording(recording, settings, directory, *, resume_from=None,
     from .answer_selection import POLICY
     report['answer_policy']=POLICY
 
-    async def persist(index):
+    async def persist(index, *, required=False):
+        waiting = time.monotonic()
+        try:
+            remaining = None if timeout is None else max(0, timeout - report['inference_seconds'])
+            if not await checkpoints.prepare_save(session, wait=required, timeout=remaining):
+                return None
+        finally:
+            if required:
+                report['inference_seconds'] += time.monotonic() - waiting
         report.update(model_calls=dict(session.model_calls), **session.skip_report())
         return await session.save_checkpoint(directory / 'checkpoints/latest.json', progress={
             'driver': DRIVER, 'recording_id': recording['id'], 'recording_sha256': digest,
@@ -336,7 +346,7 @@ async def run_recording(recording, settings, directory, *, resume_from=None,
                     continue
                 if pause_file and Path(pause_file).exists():
                     report['status'] = 'paused'
-                    await persist(index)
+                    await persist(index, required=True)
                     break
                 if stop_file and Path(stop_file).exists():
                     raise RuntimeError('Recording stop requested')
@@ -345,7 +355,7 @@ async def run_recording(recording, settings, directory, *, resume_from=None,
                     dump(directory / 'progress.json', report)
                     if pause_file and Path(pause_file).exists():
                         report['status'] = 'paused'
-                        await persist(index)
+                        await persist(index, required=True)
                         break
                     if stop_file and Path(stop_file).exists():
                         raise RuntimeError('Recording stop requested')
@@ -359,8 +369,8 @@ async def run_recording(recording, settings, directory, *, resume_from=None,
                 before_inputs, before_receipts = set(session.inputs), set(session.receipts)
                 skips_before = len(session.skipped_turns)
                 call_started = time.monotonic()
-                remaining = timeout - report['inference_seconds']
-                if remaining <= 0:
+                remaining = None if timeout is None else timeout - report['inference_seconds']
+                if remaining is not None and remaining <= 0:
                     raise TimeoutError('Recording inference budget exhausted')
                 qid = observation['question_id']
                 try:
@@ -368,7 +378,8 @@ async def run_recording(recording, settings, directory, *, resume_from=None,
                         if audio_source:
                             await transcribe_observation(session, audio_source, observation['video_time'])
                         await session.submit(frames=frames, text=observation['text'],
-                            video_time=observation['video_time'], request_id=f'{recording["id"]}:batch-{index}')
+                            video_time=observation['video_time'], request_id=f'{recording["id"]}:batch-{index}',
+                            end_of_stream=bool(recording.get('plan_complete', True) and index == len(observations) - 1))
                         if qid is not None:
                             new_inputs = set(session.inputs) - before_inputs
                             if len(new_inputs) != 1:
@@ -376,7 +387,7 @@ async def run_recording(recording, settings, directory, *, resume_from=None,
                             uid = next(iter(new_inputs))
                             input_to_question[uid] = qid
                             predictions[qid].update(status='presented', input_id=uid)
-                        await settle(session, remaining - (time.monotonic() - call_started))
+                        await settle(session, None if remaining is None else remaining - (time.monotonic() - call_started))
                 finally:
                     report['inference_seconds'] += time.monotonic() - call_started
                 report['unmatched_deliveries'].extend(collect_deliveries(
@@ -403,16 +414,41 @@ async def run_recording(recording, settings, directory, *, resume_from=None,
                 pausing = bool(pause_file and Path(pause_file).exists())
                 if pausing:
                     report['status'] = 'paused'
-                if index == next_index or (index + 1) % checkpoint_interval == 0 or qid is not None or pausing or index == len(observations) - 1:
+                real_end = recording.get('plan_complete', True) and index == len(observations) - 1
+                if (not real_end or pausing) and (index == next_index or (index + 1) % checkpoint_interval == 0 or qid is not None or pausing or index == len(observations) - 1):
                     os.fsync(journal.fileno())
-                    await persist(index + 1)
-                    report['checkpoint_observations'] = index + 1
+                    checkpoint = await persist(index + 1,
+                        required=pausing or index == len(observations) - 1)
+                    if checkpoint:
+                        report['checkpoint_observations'] = index + 1
                 dump(directory / 'predictions.json', list(predictions.values()))
                 dump(directory / 'progress.json', report)
                 if pausing:
                     break
         if report['status'] != 'paused':
+            if recording.get('plan_complete', True):
+                async def tail_round(remaining):
+                    before = set(session.receipts)
+                    await settle(session, remaining)
+                    report['unmatched_deliveries'].extend(collect_deliveries(
+                        session, before, input_to_question, predictions))
+                    dump(directory / 'predictions.json', list(predictions.values()))
+                tail_started = time.monotonic()
+                report['tool_tail'] = {'status':'running'}
+                try:
+                    report['tool_tail'] = await session.finish_stream(
+                        timeout=None if timeout is None else max(0, timeout-report['inference_seconds']),
+                        on_round=tail_round)
+                except Exception as exc:
+                    report['tool_tail'] = {'status':'failed', 'error':f'{type(exc).__name__}: {exc}'}
+                    raise
+                finally:
+                    report['inference_seconds'] += time.monotonic() - tail_started
+                report.update(questions_answered=sum(p['status'] == 'answered' for p in predictions.values()),
+                              model_calls=dict(session.model_calls), **session.skip_report())
             report['status'] = 'completed' if recording.get('plan_complete', True) else 'awaiting_plan_extension'
+            await persist(len(observations), required=True)
+            report['checkpoint_observations'] = len(observations)
     except Exception as exc:
         report.update(status='failed', error=f'{type(exc).__name__}: {exc}')
     finally:

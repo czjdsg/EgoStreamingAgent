@@ -6,7 +6,7 @@ import unittest
 
 from streaming_agent.video_sampling import frame_count, prepare_video, validate_metadata
 from streaming_agent.wearable import plan, run_case
-from .fixtures_react import Model, Workers, add, output, say
+from .fixtures_react import Model, Workers, add, output
 from .test_wearable import cache_metadata, cache_steps
 
 
@@ -89,7 +89,6 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-    @unittest.skip('Retired trigger/rearm action or armed-event lifecycle; v30 ongoing tasks speak/use tools directly.')
     async def test_proactive_earlier_speech_is_not_lost_when_interval_ends_silent(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -112,8 +111,7 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
                     )
                 if data["observation_cutoff"] == 2:
                     return output(
-                        tasks=[{"op": "trigger", "task_id": "T1"}],
-                        speech=say("Important intervention"),
+                        speech='Important intervention',focus=['T1'],
                     )
                 return output()
 

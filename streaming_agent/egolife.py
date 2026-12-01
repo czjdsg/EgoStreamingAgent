@@ -20,6 +20,7 @@ import shutil
 import time
 
 from .agent_context import AgentConfig
+from .checkpoints import prepare_save
 from .estp import SequentialVideo
 from .foreground import ForegroundClient
 from .runtime import HarnessError, Session
@@ -308,7 +309,15 @@ async def run_case(question, clips, plan, settings, directory, *, timeout=7 * 86
             resumed_frames=report['frames_seen'], segment_started_at=datetime.now(timezone.utc).isoformat())
         prediction = saved['prediction']
         source.verified.update(saved.get('verified_clips', []))
-    async def persist(index):
+    async def persist(index, *, required=False):
+        waiting = time.monotonic()
+        try:
+            remaining = None if timeout is None else max(0, timeout - report['inference_seconds'])
+            if not await prepare_save(session, wait=required, timeout=remaining):
+                return None
+        finally:
+            if required:
+                report['inference_seconds'] += time.monotonic() - waiting
         value = {'benchmark': 'EgoLifeQA', 'id': question['id'], 'next_observation': index,
             'plan_sha256': plan_hash, 'question_sha256': question_hash,
             'report': report, 'prediction': prediction, 'verified_clips': sorted(source.verified)}
@@ -333,7 +342,7 @@ async def run_case(question, clips, plan, settings, directory, *, timeout=7 * 86
                 skips_before = len(session.skipped_turns)
                 if pause_file and Path(pause_file).exists():
                     report['status'] = 'paused'
-                    await persist(index)
+                    await persist(index, required=True)
                     break
                 if stop_file and Path(stop_file).exists():
                     raise HarnessError('stopped_by_user', 'Local EgoLifeQA stop requested')
@@ -347,16 +356,17 @@ async def run_case(question, clips, plan, settings, directory, *, timeout=7 * 86
                 frames = source.load(observation['frames'])
                 if any(frame.video_time > observation['video_time'] or frame.video_time > plan['query_video_time'] for frame in frames):
                     raise ValueError('Future video frame entered a causal observation')
-                remaining = timeout - report['inference_seconds']
-                if remaining <= 0:
+                remaining = None if timeout is None else timeout - report['inference_seconds']
+                if remaining is not None and remaining <= 0:
                     raise TimeoutError('EgoLifeQA total inference budget exhausted')
                 call_start = time.monotonic()
                 try:
                     async with asyncio.timeout(remaining):
                         await session.submit(frames=frames,
                             text=question_text(question) if observation['question'] else None,
-                            video_time=observation['video_time'], request_id=f'batch-{index}')
-                        utterances = await settle(session, remaining - (time.monotonic() - call_start),terminal_only=True)
+                            video_time=observation['video_time'], request_id=f'batch-{index}',
+                            end_of_stream=index + 1 == len(plan['observations']))
+                        utterances = await settle(session, None if remaining is None else remaining - (time.monotonic() - call_start),terminal_only=True)
                 finally:
                     report['inference_seconds'] += time.monotonic() - call_start
                 skipped = session.skipped_turns[skips_before:]
@@ -381,19 +391,46 @@ async def run_case(question, clips, plan, settings, directory, *, timeout=7 * 86
                 pausing = bool(pause_file and Path(pause_file).exists())
                 if pausing:
                     report['status'] = 'paused'
-                if (index == next_index or (index + 1) % checkpoint_interval == 0 or
-                        index + 1 == len(plan['observations']) or skipped or pausing):
+                if (index + 1 != len(plan['observations']) or pausing) and (
+                        index == next_index or (index + 1) % checkpoint_interval == 0 or skipped or pausing):
                     journal.flush()
                     os.fsync(journal.fileno())
-                    checkpoint = await persist(index + 1)
-                    report['latest_checkpoint'] = checkpoint['path']
-                    report['checkpoint_observations'] = index + 1
+                    checkpoint = await persist(index + 1,
+                        required=pausing or index + 1 == len(plan['observations']))
+                    if checkpoint:
+                        report['latest_checkpoint'] = checkpoint['path']
+                        report['checkpoint_observations'] = index + 1
                 dump(directory / 'prediction.json', prediction)
                 dump(directory / 'progress.json', report)
                 if pausing:
                     break
         if report['status'] != 'paused':
+            async def tail_round(remaining):
+                await settle(session, remaining, terminal_only=True)
+                from .answer_selection import first_submission
+                submitted = first_submission(session)
+                if submitted:
+                    answer = submitted['text'].strip()
+                    if answer and (len(answer) != 1 or answer not in 'ABCD'):
+                        raise HarnessError('invalid_answer_format', 'EgoLifeQA requires exactly one option letter; no guessed extraction')
+                    prediction['mcq_answer'] = answer
+                    dump(directory / 'prediction.json', prediction)
+            tail_started = time.monotonic()
+            report['tool_tail'] = {'status':'running'}
+            try:
+                report['tool_tail'] = await session.finish_stream(
+                    timeout=None if timeout is None else max(0, timeout-report['inference_seconds']),
+                    on_round=tail_round)
+            except Exception as exc:
+                report['tool_tail'] = {'status':'failed', 'error':f'{type(exc).__name__}: {exc}'}
+                raise
+            finally:
+                report['inference_seconds'] += time.monotonic() - tail_started
             report['status'] = 'completed'
+            report.update(foreground_turns=session.turn_count, model_calls=dict(session.model_calls), **session.skip_report())
+            checkpoint = await persist(len(plan['observations']), required=True)
+            report['latest_checkpoint'] = checkpoint['path']
+            report['checkpoint_observations'] = len(plan['observations'])
     except Exception as exc:
         report.update(status='failed', error=type(exc).__name__ + ': ' + str(exc),
                       error_code=getattr(exc, 'code', 'evaluation_error'))

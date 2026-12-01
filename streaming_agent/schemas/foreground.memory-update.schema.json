@@ -1,7 +1,7 @@
 {
   "type": "object",
   "properties": {
-    "memory": {
+    "records": {
       "type": "array",
       "items": {
         "type": "object",
@@ -126,7 +126,7 @@
     }
   },
   "required": [
-    "memory"
+    "records"
   ],
   "additionalProperties": false
 }

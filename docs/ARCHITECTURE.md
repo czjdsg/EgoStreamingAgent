@@ -2,7 +2,7 @@
 
 | 模块 | 责任 |
 |---|---|
-| runtime / action_binding / task_contract | 唯一前台循环、自主任务事务、焦点、工具并发与交付 |
+| runtime / action_binding / task_contract | 外部输入驱动的前台决策、显式发言归属、异步工具与交付 |
 | foreground / agent_protocol / session_prompt / prompt_schema | 按真实会话能力编译提示词、普通轮合同、模型可读schema |
 | window_memory / activity_patches | 独立窗口记忆调用、活动ID与稀疏增量修改 |
 | agent_context / memory_schedule | 只追加上下文、图像预算和换窗；评测入口按各自时点策略处理尾窗 |
@@ -12,6 +12,8 @@
 | transcription / audio_input / egolife_audio | 因果音频切块、外部ASR、可用转写时间 |
 | checkpoints / recording_eval | 状态、数据库、原图引用的一致快照；长录制续跑 |
 | gateway / replay | HTTP与本地回放入口 |
+
+每轮前台决策最多发起一个公开工具。后台结果只更新状态，不自行唤起前台；下一次外部观察消费这些结果，回放可以继续接收帧。填满窗口的普通轮与独立记忆轮可并行。写入结束后释放旧窗，新窗只续接任务状态和活动摘要。评测最后一批标记 EOF，前台在固定末帧时间继续工具循环，直到没有新的工具调用。这些轮沿用普通输出协议。`speech.focus` 是唯一发言归属；输入批次保留来源记录，不把一条回复自动算作批次内每个问题的答案。
 
 ## 服务接口
 

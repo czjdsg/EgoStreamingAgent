@@ -183,9 +183,14 @@ class PiDelegateTests(unittest.IsolatedAsyncioTestCase):
         self.sessions.append(session)
         await session.submit(frame=frame(0));self.assertTrue(await session.wait_idle(20))
         self.assertEqual(session.jobs['tool_1']['status'],'completed')
+        self.assertEqual(len(model.calls),1)
+        self.assertNotIn('reply_1',session.jobs)
+        await session.submit(frame=frame(1));self.assertTrue(await session.wait_idle(20))
         self.assertEqual(session.jobs['reply_1']['result']['text'],'delegate fixture completed')
         self.assertNotIn('backend',model.calls[-1][-1]['content'][0]['text'])
         await session.acknowledge('reply_1')
+        self.assertTrue(await session.wait_idle(20))
+        self.assertEqual(len(model.calls),2)
 
     async def test_shared_worker_isolates_sessions_with_identical_job_identity(self):
         worker=self.worker()

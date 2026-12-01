@@ -1,4 +1,5 @@
 import base64
+import asyncio
 import copy
 import json
 import os
@@ -12,7 +13,10 @@ import httpx
 from streaming_agent.ipibench import observation_plan,user_text,run_item,TASK_INSTRUCTIONS
 from streaming_agent.ipibench_scoring import official_result,evaluate_task,NO_ANSWER
 from streaming_agent.foreground import ForegroundClient
+from streaming_agent.checkpoints import load
+from streaming_agent.workers import Workers as RuntimeWorkers
 from .fixtures_egocentric_memory import scene
+from .fixtures_react import Model, add, output
 
 REPO = Path(os.environ.get('IPIBENCH_ROOT', 'data/IPI'))
 
@@ -136,6 +140,100 @@ class ReleasedScorerTests(unittest.TestCase):
 
 
 class RuntimeAndResumeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_eof_finishes_tools_and_persists_tail_answer_without_memory(self):
+        class Client(Model):
+            async def close(self):pass
+        def respond(data,n):
+            if n==1:return output(tasks=[add('W1',text='Watch the cup',mode='watch_once')])
+            self.assertTrue(data['end_of_stream'])
+            if n==2:return output(tools=[{'name':'image_crop',
+                'arguments':{'frame_id':'f0','bbox_1000':[0,0,1000,1000]}}])
+            if n==3:return output(tools=[{'name':'read_result','arguments':{'job_id':'tool_1'}}])
+            self.assertEqual(n,4)
+            return output(speech='The event happened.',focus=['W1'],
+                          tasks=[{'op':'terminate','task_id':'W1'}])
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);images=root/'images';images.mkdir()
+            for t in range(2):
+                (images/f'{t}.png').write_bytes(base64.b64decode(scene(t)['image'].split(',')[1]))
+            item={'id':'tail','task':'Proactive_Timing','group':'Proactive_Monitoring',
+                'image_directory':str(images),'annotation':{'id':1,'video_st':0,'video_ed':1,
+                    'question':[{'t':0,'text':'Watch the cup','type':'proactive'}],
+                    'answer':[{'trigger_time':1}]}}
+            settings={'foreground':{'model':'test'},'embedding':None,'background':None,
+                'runtime':{'input_buffer_frames':1,'context_frame_budget':2,'observation_interval':0,
+                    'hierarchical_memory_enabled':True,'structured_handoff_enabled':True,
+                    'profile_memory_enabled':False}}
+            model=Client(respond)
+            with patch('streaming_agent.ipibench.ForegroundClient',return_value=model):
+                prediction,report=await run_item(item,settings,root/'run',timeout=None)
+            self.assertEqual(report['status'],'completed',report)
+            self.assertEqual(report['tool_tail']['rounds'],2)
+            self.assertEqual(report['model_calls'],{'foreground':4,'compaction':0,'memory':0})
+            self.assertEqual(report['frames_seen'],2)
+            self.assertEqual(len(prediction['events']),1)
+            self.assertEqual(prediction['events'][0]['time'],1)
+            self.assertEqual(prediction['events'][0]['text'],'The event happened.')
+            _,checkpoint=load(root/'run/checkpoints/latest.json')
+            self.assertTrue(checkpoint['fields']['end_of_stream_done'])
+            self.assertEqual(checkpoint['progress']['next_observation'],2)
+            restored_model=Client(lambda d,n:self.fail('Completed EOF checkpoint must not infer again'))
+            with patch('streaming_agent.ipibench.ForegroundClient',return_value=restored_model):
+                resumed,resumed_report=await run_item(item,settings,root/'resumed',timeout=None,
+                    resume_from=root/'run/checkpoints/latest.json')
+            self.assertEqual(resumed_report['status'],'completed',resumed_report)
+            self.assertEqual(resumed,prediction)
+            self.assertEqual(len(restored_model.calls),0)
+
+    async def test_partial_run_waits_for_pending_index_and_saves_exact_cursor(self):
+        gate, started = asyncio.Event(), asyncio.Event()
+        class DelayedWorkers(RuntimeWorkers):
+            async def run(self, kind, payload):
+                if kind == 'memory_index':
+                    started.set()
+                    await gate.wait()
+                return await super().run(kind, payload)
+        class Client(Model):
+            async def close(self):
+                pass
+        def respond(data, n):
+            return output(tasks=[add('W1',text='Watch the cup',mode='watch_once')],
+                          memory=[{'place':'kitchen','activity':'I watch the cup'}])
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);images=root/'images';images.mkdir()
+            for t in range(3):
+                (images/f'{t}.png').write_bytes(base64.b64decode(scene(t)['image'].split(',')[1]))
+            item={'id':'partial','task':'Proactive_Timing','group':'Proactive_Monitoring',
+                'image_directory':str(images),'annotation':{'id':1,'video_st':0,'video_ed':2,
+                    'question':[{'t':0,'text':'Watch the cup','type':'proactive'}],
+                    'answer':[{'trigger_time':1}]}}
+            settings={'foreground':{'model':'test'},'embedding':None,'background':None,
+                'runtime':{'memory_on_rotation':False,'input_buffer_frames':1,
+                    'context_frame_budget':128,'observation_interval':0,'hierarchical_memory_enabled':True,
+                    'structured_handoff_enabled':True,'profile_memory_enabled':False}}
+            model=Client(respond)
+            with patch('streaming_agent.ipibench.ForegroundClient',return_value=model), \
+                 patch('streaming_agent.ipibench.Workers',DelayedWorkers):
+                running=asyncio.create_task(run_item(item,settings,root/'run',
+                    max_observations=1,timeout=None))
+                try:
+                    await asyncio.wait_for(started.wait(),1)
+                    await asyncio.sleep(0)
+                    self.assertFalse(running.done())
+                    self.assertEqual(len(model.calls),1)
+                finally:
+                    gate.set()
+                    _,report=await asyncio.wait_for(running,3)
+            self.assertEqual(report['status'],'preflight_partial',report)
+            self.assertEqual(report['frames_seen'],1)
+            self.assertEqual(len(model.calls),1)
+            _,checkpoint=load(root/'run/checkpoints/latest.json')
+            self.assertEqual(checkpoint['progress']['next_observation'],1)
+            self.assertEqual(checkpoint['progress']['report']['status'],'preflight_partial')
+            jobs=[job for job in checkpoint['fields']['jobs'].values() if job['kind']=='memory_index']
+            self.assertTrue(jobs)
+            self.assertTrue(all(job['status']=='completed' for job in jobs))
+
     async def test_inserted_question_preserves_watch_and_checkpoint_does_not_replay_prefix(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);images=root/'images';images.mkdir()
@@ -152,11 +250,11 @@ class RuntimeAndResumeTests(unittest.IsolatedAsyncioTestCase):
                 calls.append(copy.deepcopy(data))
                 text=json.dumps(data.get('user',[]))
                 if 'What color' in text:
-                    output={'speech':'red','tasks':[{'op':'add','task_id':'Q1','text':'What color is it?','mode':'question'},
+                    output={'speech':{'text':'red','focus':['Q1']},'tasks':[{'op':'add','task_id':'Q1','text':'What color is it?','mode':'question'},
                         {'op':'terminate','task_id':'Q1'}]}
                 elif data.get('user'):
                     output={'tasks':[{'op':'add','task_id':'W1','text':'Remind me when the event happens.','mode':'watch_once'}]}
-                elif data['time']==3:output={'speech':'The event is happening.','tasks':[{'op':'terminate','task_id':'W1'}]}
+                elif data['time']=='2026-01-01T08:00:03+08:00':output={'speech':{'text':'The event is happening.','focus':['W1']},'tasks':[{'op':'terminate','task_id':'W1'}]}
                 else:output={}
                 return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(output)},'finish_reason':'stop'}]})
             clients=[]
@@ -178,6 +276,9 @@ class RuntimeAndResumeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(report['status'],'completed',report)
             self.assertEqual(report['frames_seen'],6)
             self.assertFalse(any(c.get('user') for c in calls[prefix:]))
+            self.assertEqual([call['time'] for call in calls],
+                             [f'2026-01-01T08:00:0{second}+08:00' for second in range(6)])
+            self.assertTrue(all('real_time' not in call for call in calls))
             result=official_result(item,prediction)
             self.assertEqual(result['result'],[3.,'red'])
             self.assertEqual(sum(e['reactive_final'] for e in prediction['events']),1)

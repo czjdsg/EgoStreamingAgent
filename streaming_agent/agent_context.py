@@ -22,14 +22,19 @@ class AgentConfig:
     input_buffer_frames: int = 16
     context_frame_budget: int = 128
     extra_image_budget: int = 128
+    rgb_filter_enabled: bool = False
+    rgb_filter_max_gap_seconds: float = 2.0
+    rgb_filter_global_threshold: float = 0.025
+    rgb_filter_local_threshold: float = 0.10
+    rgb_filter_pixel_threshold: float = 0.12
     memory_update_interval_rounds: int = 1
     memory_on_rotation: bool = True
     audio_context_segments: int = 16
     max_active_tasks: int = 8
     max_jobs: int = 32
     background_concurrency: int = 2
-    model_timeout: float = 120
-    worker_timeout: float = 300
+    model_timeout: float | None = 120
+    worker_timeout: float | None = 300
     max_attempts: int = 2
     skip_invalid_turns: bool = True
     max_result_turns: int = 16
@@ -48,6 +53,7 @@ class AgentConfig:
                 "real_time_enabled",
                 "real_time_injection",
                 "skip_invalid_turns",
+                "rgb_filter_enabled",
             }:
                 if type(value) is not bool:
                     raise ValueError(f"{name} must be boolean")
@@ -67,6 +73,8 @@ class AgentConfig:
 
                     epoch(value)
                 continue
+            if name in {"model_timeout", "worker_timeout"} and value is None:
+                continue
             if (
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
@@ -77,6 +85,10 @@ class AgentConfig:
                 "model_timeout",
                 "worker_timeout",
                 "observation_interval",
+                "rgb_filter_max_gap_seconds",
+                "rgb_filter_global_threshold",
+                "rgb_filter_local_threshold",
+                "rgb_filter_pixel_threshold",
             } and not isinstance(value, int):
                 raise ValueError(f"{name} must be an integer")
             if name in {"observation_interval", "extra_image_budget"}:
@@ -86,6 +98,8 @@ class AgentConfig:
                 raise ValueError(f"{name} must be positive")
         if self.context_frame_budget < self.input_buffer_frames:
             raise ValueError("context_frame_budget must cover one input buffer")
+        from .rgb_filter import RGBFilterConfig
+        RGBFilterConfig.from_runtime(self)
         if self.structured_handoff_enabled and not (
             self.hierarchical_memory_enabled and self.visual_memory_enabled
         ):
@@ -187,13 +201,15 @@ class PromptHistory:
         return result
 
     def append(
-        self, observation, output, cutoff, frame_ids, result_ids=(), *, knowledge=None
+        self, observation, output, cutoff, frame_ids, result_ids=(), *, knowledge=None,
+        camera_frame_ids=None,
     ):
         self.consumed_results.update({jid: cutoff for jid in result_ids})
         self.turns.append(
             {
                 "cutoff": cutoff,
                 "frame_ids": list(frame_ids),
+                **({"camera_frame_ids": list(camera_frame_ids)} if camera_frame_ids is not None else {}),
                 "knowledge": copy.deepcopy(knowledge or {}),
                 "messages": [
                     copy.deepcopy(observation),
@@ -207,7 +223,8 @@ class PromptHistory:
         )
 
     def append_skipped(
-        self, observation, notice, cutoff, frame_ids, result_ids=(), *, knowledge=None
+        self, observation, notice, cutoff, frame_ids, result_ids=(), *, knowledge=None,
+        camera_frame_ids=None,
     ):
         """Keep seen input and a harness receipt, without inventing model output."""
         self.consumed_results.update({jid: cutoff for jid in result_ids})
@@ -215,6 +232,7 @@ class PromptHistory:
             {
                 "cutoff": cutoff,
                 "frame_ids": list(frame_ids),
+                **({"camera_frame_ids": list(camera_frame_ids)} if camera_frame_ids is not None else {}),
                 "knowledge": copy.deepcopy(knowledge or {}),
                 "messages": [
                     copy.deepcopy(observation),

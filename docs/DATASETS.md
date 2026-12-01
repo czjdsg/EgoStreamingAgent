@@ -2,7 +2,7 @@
 
 以下是2026-10-27对官方文件、索引和真实小标注的核对结果。仓库只保存来源与自己编写的映射说明，不托管原始/转换数据、模型或视频。可变网页的当前状态以原始发布方为准；固定revision可在 `data/datasets.json` 中复用。
 
-2026-11-03源码更新至协议30，委托使用Pi。数据可用性核对日期仍为上述日期；旧映射需按本版独立记忆调用、活动ID增量修改、自主任务规则重放。当前新增IPI评测入口 `streaming_agent.ipibench` 与 `streaming_agent.ipibench_scoring`，使用外部官方标注/评分源码。
+2026-11-06源码更新至协议31，使用显式speech.focus与异步单工具轮，委托使用Pi。数据可用性核对日期仍为上述日期；旧映射需按本版独立记忆调用、活动ID增量修改、自主任务规则重放。当前新增IPI评测入口 `streaming_agent.ipibench` 与 `streaming_agent.ipibench_scoring`，使用外部官方标注/评分源码。
 
 ## 优先训练候选
 
@@ -76,7 +76,7 @@ python -m streaming_agent.wearable run \
 
 目前没有统一SFT exporter/trainer。建议先构建带来源的中间事件：媒体manifest、可信用户请求、source时点、原始回答、适配政策、未监督字段和train/eval身份，再通过harness重放生成状态。
 
-1. 普通轮可复用speech和部分响应时机；任务ID/mode/add/terminate的包装要标为规则派生，当前没有trigger/rearm。
+1. 普通轮可复用speech和部分响应时机；speech.text/focus与任务ID/mode/add/terminate的包装要标为规则派生，当前没有trigger/rearm。
 2. 按实际图像预算和完整窗口策略，用本窗已观察原图重新标独立记忆调用的活动ID、稀疏修改、交互、实体和代表帧，不能每帧caption直接套memory。
 3. 在真实执行器中采集retrieve→inspect→回答、Pi工具执行/失败/晚回、取消/焦点以及实际发言交付。文字“我去后台处理”不产生工具回执。
 4. 分开验证文件可读、JSON结构、视觉/时间因果、运行状态和实际收益。小样本结构通过不是整个数据集可转换率。

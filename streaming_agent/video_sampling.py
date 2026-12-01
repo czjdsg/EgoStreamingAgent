@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 
 POLICY = "fixed_fps_continuous"
@@ -78,19 +79,105 @@ def _verified_bytes(root, step):
     return path, raw
 
 
+def _source_metadata(metadata):
+    """Validate source identity even for sparse/legacy image caches."""
+    if not isinstance(metadata, dict):
+        raise ValueError("Invalid cached source video metadata")
+    fps, nframes, duration = (metadata.get(key) for key in ("fps", "nframes", "actual_duration"))
+    if (isinstance(fps, bool) or not isinstance(fps, (int, float)) or not math.isfinite(fps) or fps <= 0
+            or type(nframes) is not int or nframes < 1
+            or isinstance(duration, bool) or not isinstance(duration, (int, float))
+            or not math.isfinite(duration) or duration <= 0 or abs(duration - nframes / fps) > 1e-6
+            or not isinstance(metadata.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", metadata["sha256"])):
+        raise ValueError("Invalid cached source video identity, duration, or frame metadata")
+
+
+def _cached_steps(steps, metadata):
+    if not isinstance(steps, list):
+        raise ValueError("Cached frame manifest must be a list")
+    for step in steps:
+        if not isinstance(step, dict):
+            raise ValueError("Invalid cached frame manifest entry")
+        index, timestamp = step.get("source_frame_index"), step.get("source_time")
+        if (type(index) is not int or not 0 <= index < metadata["nframes"]
+                or isinstance(timestamp, bool) or not isinstance(timestamp, (int, float))
+                or not math.isfinite(timestamp)
+                or abs(timestamp - index / metadata["fps"]) > 1e-6
+                or not isinstance(step.get("frame"), str) or not step["frame"]
+                or not isinstance(step.get("sha256"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", step["sha256"])):
+            raise ValueError("Cached frame does not match its source metadata")
+
+
+def _original_video(sources, task, row, metadata=None):
+    original_dir = sources.get("original_video_dirs", {}).get(task)
+    original = Path(original_dir) / row["video_path"] if original_dir else None
+    if original is not None and original.is_file():
+        return original
+    recorded = metadata.get("source") if metadata else None
+    candidate = Path(recorded) if isinstance(recorded, str) and recorded else None
+    return candidate if candidate is not None and candidate.is_file() else None
+
+
+def _signature(path):
+    stat = path.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _read_original(original, cv2):
+    signature = _signature(original)
+    capture = cv2.VideoCapture(str(original))
+    try:
+        if not capture.isOpened():
+            raise ValueError("Cannot open original video")
+        fps = capture.get(cv2.CAP_PROP_FPS)
+        nframes = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+    finally:
+        capture.release()
+    if not math.isfinite(fps) or fps <= 0 or nframes < 1:
+        raise ValueError("Invalid source video frame rate or frame count")
+    digest = hashlib.sha256()
+    with original.open("rb") as handle:
+        for part in iter(lambda: handle.read(8 * 1024**2), b""):
+            digest.update(part)
+    if _signature(original) != signature:
+        raise ValueError("Original video changed during source verification; retry with a stable source")
+    return {"source": str(original), "sha256": digest.hexdigest(), "fps": fps,
+            "nframes": nframes, "actual_duration": nframes / fps}, signature
+
+
+def _same_source(cached, current):
+    if cached["sha256"] != current["sha256"]:
+        raise ValueError("Original video SHA256 differs from cached source; use a fresh cache directory and matching prepared_roots")
+    if (cached["nframes"] != current["nframes"] or abs(cached["fps"] - current["fps"]) > 1e-6
+            or abs(cached["actual_duration"] - current["actual_duration"]) > 1e-6):
+        raise ValueError("Original video disagrees with cached source metadata")
+
+
 def prepare_video(sources, task, row, destination, sample_fps=1.0):
     """Build a new cache, reusing exact images and decoding only missing evidence."""
     import cv2
 
     sample_fps = sampling_rate(sample_fps)
+    if not isinstance(row.get("video_path"), str) or not row["video_path"] or Path(row["video_path"]).name != row["video_path"]:
+        raise ValueError("video_path must be a basename")
     destination = Path(destination)
     folder = destination / "inputs" / task / row["video_path"]
     if (folder / "manifest.json").exists():
         metadata = json.loads((folder / "video_metadata.json").read_text())
         steps = json.loads((folder / "manifest.json").read_text())
+        _source_metadata(metadata)
+        _cached_steps(steps, metadata)
         validate_metadata(metadata, steps, sample_fps)
+        original = _original_video(sources, task, row, metadata)
+        if original is not None:
+            current, signature = _read_original(original, cv2)
+            _same_source(metadata, current)
         for step in steps:
             _verified_bytes(destination, step)
+        if original is not None and _signature(original) != signature:
+            raise ValueError("Original video changed during cache verification")
         return {"task": task, "video": row["video_path"], "status": "verified_existing",
                 "frames": len(steps), "duration": metadata["actual_duration"]}
 
@@ -102,39 +189,29 @@ def prepare_video(sources, task, row, destination, sample_fps=1.0):
         if not manifest.is_file() or not meta.is_file():
             continue
         candidate_meta = json.loads(meta.read_text())
+        _source_metadata(candidate_meta)
         if metadata is None:
             metadata = candidate_meta
         elif any(candidate_meta.get(k) != metadata.get(k) for k in ("fps", "nframes", "sha256")):
             raise ValueError("Source video metadata conflicts between caches")
-        for step in json.loads(manifest.read_text()):
-            if abs(step["source_time"] - step["source_frame_index"] / metadata["fps"]) < 1e-6:
-                cached.setdefault(step["source_frame_index"], (root, step))
+        candidate_steps = json.loads(manifest.read_text())
+        _cached_steps(candidate_steps, candidate_meta)
+        for step in candidate_steps:
+            cached.setdefault(step["source_frame_index"], (root, step))
         provenance.append({"manifest": str(manifest),
                            "sha256": hashlib.sha256(manifest.read_bytes()).hexdigest()})
 
-    original_dir = sources.get("original_video_dirs", {}).get(task)
-    original = Path(original_dir) / row["video_path"] if original_dir else None
-    if original is None or not original.is_file():
-        candidate = Path(metadata.get("source", "")) if metadata else None
-        original = candidate if candidate and candidate.is_file() else None
+    original = _original_video(sources, task, row, metadata)
+    current = signature = None
+    if original is not None:
+        current, signature = _read_original(original, cv2)
+        if metadata is not None:
+            _same_source(metadata, current)
+        metadata = current
     cap = None
     try:
         if metadata is None:
-            if original is None:
-                raise FileNotFoundError("Neither original video nor verified source metadata available")
-            cap = cv2.VideoCapture(str(original))
-            if not cap.isOpened():
-                raise ValueError("Cannot open original video")
-            source_fps = cap.get(cv2.CAP_PROP_FPS)
-            nframes = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            digest = hashlib.sha256()
-            with original.open("rb") as handle:
-                for part in iter(lambda: handle.read(8 * 1024**2), b""):
-                    digest.update(part)
-            if not math.isfinite(source_fps) or source_fps <= 0 or nframes < 1:
-                raise ValueError("Invalid source video frame rate or frame count")
-            metadata = {"source": str(original), "sha256": digest.hexdigest(),
-                        "fps": source_fps, "nframes": nframes, "actual_duration": nframes / source_fps}
+            raise FileNotFoundError("Neither original video nor verified source metadata available")
         source_fps, nframes = metadata["fps"], metadata["nframes"]
         if not math.isfinite(source_fps) or source_fps <= 0 or nframes < 1:
             raise ValueError("Invalid source video frame rate or frame count")
@@ -191,9 +268,11 @@ def prepare_video(sources, task, row, destination, sample_fps=1.0):
             "max_pixels": 262144, "jpeg_quality": 90,
             "reused_source_frames": reused, "newly_decoded_frames": count - reused,
             "source_manifest_provenance": provenance,
-            "source_digest_verification": "inherited verified cache metadata" if provenance else "computed from original",
+            "source_digest_verification": "computed from original" if current is not None else "inherited verified cache metadata",
             "grid": "t=k/sample_rate_hz < actual_duration; source index=floor(t*source_fps)"}
         validate_metadata(result_metadata, steps, sample_fps)
+        if original is not None and _signature(original) != signature:
+            raise ValueError("Original video changed during frame preparation; use a stable source and a fresh cache directory")
         _dump(folder / "video_metadata.json", result_metadata)
         _dump(folder / "manifest.json", steps)
         return {"task": task, "video": row["video_path"], "status": "prepared",
