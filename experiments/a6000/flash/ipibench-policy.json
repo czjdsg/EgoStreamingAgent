@@ -1,0 +1,14 @@
+{
+  "primary_metric": "any_valid_delivered_response_in_original_window",
+  "window_radius_seconds": 1.0,
+  "window_boundaries": "inclusive",
+  "early_response_does_not_veto_later_hit": true,
+  "out_of_window_and_duplicate_alerts": "diagnostics, not a veto on positive window hits",
+  "target_assignment": "one-to-one maximum matching; a delivered receipt is not reused for multiple targets",
+  "content_checks": "retain released understanding and reactive-answer content checks",
+  "cancellation": "retain the original post-cancellation silence requirement",
+  "modification": "match targets on the correct side of the user modification time",
+  "reactive_answers": "first delivered formal answer for each trusted user input; no later-answer cherry-picking",
+  "scheduling": "complete video_st..video_ed frame grid at 1fps plus original user-question times; never target-trigger-centered",
+  "modified_metric_not_native_first_reply": true
+}
