@@ -1,4 +1,5 @@
 """Window review timing, atomic journal commits, handoff and actual wire stability."""
+import asyncio
 import copy
 import json
 import tempfile
@@ -30,10 +31,11 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
             if isinstance(m,ForegroundClient):await m.close()
         self.temp.cleanup()
 
-    def make(self,*,batch=1,budget=128,callback=None,client=None,attempts=2):
+    def make(self,*,batch=1,budget=128,callback=None,client=None,attempts=2,split=False):
         cfg=AgentConfig(input_buffer_frames=batch,context_frame_budget=budget,
             hierarchical_memory_enabled=True,structured_handoff_enabled=True,
-            profile_memory_enabled=False,observation_interval=0,max_attempts=attempts)
+            profile_memory_enabled=False,observation_interval=0,max_attempts=attempts,
+            split_window_memory=split)
         path=self.root/str(len(self.resources));w=Workers({'runtime':vars(cfg)},path/'memory')
         def respond(d,n):
             if callback:return callback(d,n)
@@ -86,6 +88,64 @@ class WindowMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(s.memory_schedule.pending), {'f0', 'f1', 'f2'})
         self.assertEqual(w.memory._snapshot('s',2)['nodes'], {})
         await s.close();self.assertEqual(len(m.calls),3)
+
+    async def test_scoped_archive_does_not_hold_next_window_and_rejects_other_segments(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        archives = []
+
+        class SplitModel(Model):
+            async def memorize(self, messages):
+                self.memory_calls.append(copy.deepcopy(messages))
+                data = observation(messages)
+                if data['review_stage'] == 'handoff':
+                    if 'repair' not in data:
+                        return {'records': [{'activity': 'I sort cups', 'from_frame': 'f1'}]}
+                    return {'records': [
+                        {'activity': 'I sort cups', 'from_frame': 'f0'},
+                        {'activity': 'I read a book', 'from_frame': 'f2'},
+                    ]}
+                archives.append(data['activity_scope'])
+                if data['activity_scope']['from_frame'] == 'f0':
+                    entered.set()
+                    await release.wait()
+                    fid = 'f1' if 'repair' in data else 'f2'
+                    return {'entities': [{'name': 'cup', 'frame_id': fid}]}
+                return {'interactions': [
+                    {'text': 'I read the title', 'representative_frame_ids': ['f3']},
+                ]}
+
+        model = SplitModel(lambda *_: {})
+        session, workers, _ = self.make(budget=4, client=model, split=True)
+        try:
+            for i in range(4):
+                await session.submit(frame=frame(i))
+                self.assertTrue(await session.wait_idle(include_tools=False))
+            await asyncio.wait_for(entered.wait(), 5)
+            self.assertEqual(len(model.memory_calls), 3)
+            self.assertIn('first from_frame to f0', observation(model.memory_calls[1])['repair']['error'])
+            self.assertFalse(session.prompt.turns)
+            self.assertFalse(workers.memory._snapshot('s', 3)['entities'])
+            await asyncio.wait_for(session.submit(frame=frame(4), flush_memory=True), 5)
+            self.assertTrue(await session.wait_idle(include_tools=False))
+            self.assertEqual(len(model.calls[-1]), 2)
+            resume = observation(model.calls[-1])
+            self.assertEqual([x['activity'] for x in resume['activities']], ['I sort cups', 'I read a book'])
+            self.assertEqual(resume['tasks'], [])
+        finally:
+            release.set()
+        self.assertTrue(await session.wait_idle(timeout=5))
+        self.assertEqual(len(archives), 3)
+        self.assertEqual([scope['time'] for scope in archives],
+                         [{'start': 0, 'end': 1}, {'start': 0, 'end': 1}, {'start': 2, 'end': 3}])
+        for messages, expected in zip(model.memory_calls[2:], [['f0', 'f1'], ['f0', 'f1'], ['f2', 'f3']]):
+            self.assertEqual(len(messages), 2)
+            self.assertEqual([b['frame_id'] for b in messages[-1]['content'] if b['type'] == 'image_url'], expected)
+        self.assertFalse(workers.memory._snapshot('s', 3)['entities'])
+        graph = workers.memory._snapshot('s', 4)
+        self.assertEqual([x['frame_ids'] for x in graph['entities'].values()], [['f1']])
+        self.assertEqual(graph['nodes']['interaction_1']['frame_ids'], ['f3'])
+        self.assertEqual(sum(e['event'] == 'context_rotated' for e in session.trace.events), 1)
 
     async def test_pending_window_and_reviewed_database_restore_together(self):
         s,w,m=self.make(budget=4)

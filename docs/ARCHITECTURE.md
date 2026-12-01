@@ -13,9 +13,23 @@
 | checkpoints / recording_eval | 状态、数据库、原图引用的一致快照；长录制续跑 |
 | gateway / replay | HTTP与本地回放入口 |
 
-每轮前台决策最多发起一个公开工具。后台结果只更新状态，不自行唤起前台；下一次外部观察消费这些结果，回放可以继续接收帧。填满窗口的普通轮与独立记忆轮可并行。写入结束后释放旧窗，新窗只续接任务状态和活动摘要。评测最后一批标记 EOF，前台在固定末帧时间继续工具循环，直到没有新的工具调用。这些轮沿用普通输出协议。`speech.focus` 是唯一发言归属；输入批次保留来源记录，不把一条回复自动算作批次内每个问题的答案。
+每轮前台决策最多发起一个公开工具。后台结果只更新状态，不自行唤起前台；下一次外部观察消费这些结果，回放可以继续接收帧。填满窗口的普通轮与独立记忆轮可并行。启用两阶段换窗时，活动分段写入结束便释放旧窗，后续归档与新窗并行。新窗只续接任务状态和活动摘要。评测最后一批标记 EOF，前台在固定末帧时间继续工具循环，直到没有新的工具调用。这些轮沿用普通输出协议。`speech.focus` 是唯一发言归属；输入批次保留来源记录，不把一条回复自动算作批次内每个问题的答案。
 
 ## 服务接口
+
+### 按日沉淀用户画像
+
+在配置中设定 `runtime.profile_memory_enabled=true`，启动网关时传入 `--recording-day YYYY-MM-DD`。同一天的会话轨迹和活动库写入 `<run-dir>/daily/<日期>/`，外部录制的视频放在该目录的 `videos/`。停止当天的录制后，用相同配置和运行目录调用沉淀入口。
+
+```bash
+python -m streaming_agent.profile_consolidation --config config.json --run-dir recordings --day 2026-11-20
+```
+
+`profile_consolidation.codex.executable` 指向 Codex 的本机可执行文件，`home` 可以指定已有配置和登录所在目录。A6000 可以复用 `/mnt/lc_share/czj/.codex`，对应的可执行文件位于 `/mnt/lc_share/czj/envs/ppt-rl-a6000/codex-cli/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex`。
+
+Codex 逐个读取当天导出的记忆文件，参考上次画像、当天原帧索引和此前保留的关键帧，返回条目更新、可选的任务注册 JSON 和已审阅文件清单。框架将引用的原始关键帧保存在 `profile.md` 旁的 `evidence/` 中，验证内容后原子发布画像，再删除当天的记录目录。失败时保留原数据。发布后清理中断时再次执行同一命令即可继续清理。
+
+每条画像可通过 `important` 进入新会话的前台提示词，也可以附带 `startup_task` 自动注册到任务表。两条路径在会话创建时生效。启动任务沿用普通 `add` 的 JSON，支持 `guidance` 和各类 `watch`。既有会话的 checkpoint 恢复时沿用该会话原来的提示词和任务状态。
 
 前台需要 `POST /v1/chat/completions` 等兼容路由，`foreground.base_url`通常以`/v1`结尾。模型必须能看图、返回合法JSON，且上下文足以处理选定图像预算。JSON模式与具体服务的受限解码支持独立配置。
 

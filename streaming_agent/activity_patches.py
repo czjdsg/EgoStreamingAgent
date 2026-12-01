@@ -70,7 +70,7 @@ class ActivityIdPatches:
                               (session, timestamp, cutoff)).fetchone()
         return row[0] if row else None
 
-    def _apply_activity_patch(self, session, patch, frames, cutoff, *, created=False):
+    def _apply_activity_patch(self, session, patch, frames, cutoff, *, created=False, archive_end=None):
         ident = patch['id']
         current = self._patch_activity_value(session, ident, cutoff)
         changes = []
@@ -117,8 +117,9 @@ class ActivityIdPatches:
                 if _key(row['text']) == _key(text) and (set(previous) & set(reps) or previous == reps):
                     match = row
                     break
-            left = min((f['video_time'] for f in evidence), default=end)
-            right = max((f['video_time'] for f in evidence), default=end)
+            anchor = end if archive_end is None else archive_end
+            left = min((f['video_time'] for f in evidence), default=anchor)
+            right = max((f['video_time'] for f in evidence), default=anchor)
             if match:
                 iid = match['id']
                 old = self._interaction(session, iid, cutoff)
@@ -155,12 +156,13 @@ class ActivityIdPatches:
                 entities.append(eid)
         if entities:
             changes.append('entities')
-        if not changes:
+        if not changes and archive_end is None:
             raise ValueError(f'Activity {ident}: this patch makes no addition/change. Omit this ID instead of repeating its description, facts or empty lists')
         return {'activity_id': ident, 'changed_fields': changes,
                 'interaction_ids': interactions, 'entity_ids': entities}
 
-    def commit_activity_patches(self, session, records, frames, reviewed, cutoff, operation_id, capture_times=None):
+    def commit_activity_patches(self, session, records, frames, reviewed, cutoff, operation_id,
+                                capture_times=None, *, scoped_archive=False):
         """Apply content by ID, and route only genuinely new activity occurrences."""
         from .window_memory import normalize_records
         records, _ = normalize_records(records)
@@ -173,10 +175,13 @@ class ActivityIdPatches:
                 if old['fingerprint'] != fingerprint:
                     raise ValueError('Window operation identity reused for different content')
                 return json.loads(old['result'])
-            ordered, timeline = self.activity_patch_plan(session, records, reviewed, cutoff)
-            self.observe_frames(session, ordered, cutoff, capture_times)
-            self.db.executemany('UPDATE am_frames SET reviewed_at=coalesce(reviewed_at,?) WHERE session=? AND frame_id=?',
-                                [(cutoff, session, f['id']) for f in ordered])
+            if scoped_archive:
+                ordered, timeline = reviewed, []
+            else:
+                ordered, timeline = self.activity_patch_plan(session, records, reviewed, cutoff)
+                self.observe_frames(session, ordered, cutoff, capture_times)
+                self.db.executemany('UPDATE am_frames SET reviewed_at=coalesce(reviewed_at,?) WHERE session=? AND frame_id=?',
+                                    [(cutoff, session, f['id']) for f in ordered])
             by_id = {f['id']: f for f in ordered}
             for ident, fid in timeline:
                 start = by_id[fid]['video_time']
@@ -185,11 +190,13 @@ class ActivityIdPatches:
                                 (session, start, ident, cutoff, ordered[0]['video_time'], ordered[-1]['video_time']))
             fresh = {ident for ident, _ in timeline}
             results = []
+            archive_end = ordered[-1]['video_time'] if scoped_archive else None
             for patch in records:
-                results.append(self._apply_activity_patch(session, patch, frames, cutoff, created=patch['id'] in fresh))
+                results.append(self._apply_activity_patch(session, patch, frames, cutoff,
+                    created=patch['id'] in fresh, archive_end=archive_end))
                 fresh.discard(patch['id'])
-            # A metadata edit to a past ID never changes the active timeline.
-            self._refresh_times(session, cutoff)
+            if not scoped_archive:
+                self._refresh_times(session, cutoff)
             result = {'window_id': operation_id, 'records': results,
                       'reviewed_frame_ids': [f['id'] for f in ordered],
                       'active_activity_id': self._current(session, cutoff),

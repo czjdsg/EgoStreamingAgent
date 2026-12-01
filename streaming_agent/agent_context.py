@@ -29,6 +29,7 @@ class AgentConfig:
     rgb_filter_pixel_threshold: float = 0.12
     memory_update_interval_rounds: int = 1
     memory_on_rotation: bool = True
+    split_window_memory: bool = False
     audio_context_segments: int = 16
     max_active_tasks: int = 8
     max_jobs: int = 32
@@ -50,6 +51,7 @@ class AgentConfig:
                 "hierarchical_memory_enabled",
                 "structured_handoff_enabled",
                 "memory_on_rotation",
+                "split_window_memory",
                 "real_time_enabled",
                 "real_time_injection",
                 "skip_invalid_turns",

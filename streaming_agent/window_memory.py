@@ -169,34 +169,93 @@ def schema_extension():
             'required': ['memory']}
 
 
-def review_request(*, thinking=False):
+HANDOFF_PROMPT = """Partition this window into first-person activities for the next window.
+Review the original camera frames in review_range in chronological order. Return a short
+activity label and from_frame for each new activity, in time order. The harness assigns IDs.
+Use the first observed frame of the new activity as its boundary. Each boundary owns
+the following frames up to the next boundary; the last activity continues into the next window.
+Merge consecutive substeps of the same meaningful goal. Omit the recorded activity while
+it continues. Return an empty records list if it continues through the whole window.
+If no activity has been recorded,
+the first new activity must start at the first frame. Use distinct starts for new ids.
+Describe what I am actually doing. Return only the segmentation using output_schema."""
+
+
+ARCHIVE_PROMPT = """Archive observations for the activity in activity_scope and its shown frames.
+Record the place if observed, important first-person interactions, and distinctive entities.
+Preserve legible names, numbers and outcomes. Combine related substeps into useful facts.
+Choose only displayed frame IDs as representative frames and entity references.
+The harness associates all details with activity_scope.id. Return {} when nothing merits
+adding. Follow output_schema and use the activity and its exact time span as context."""
+
+
+def review_request(*, thinking=False, stage=None):
     from .prompt_schema import display_schema
 
-    instruction, schema = writer_contract()
+    instruction, schema = writer_contract(stage)
     if thinking:
         from .thinking import output_schema
         schema = output_schema(schema)
     return {'instruction': instruction, 'output_schema': display_schema(schema)}
 
 
-def writer_contract():
+def writer_contract(stage=None):
     """The user-only instructions and the corresponding native schema."""
-    return PROMPT, {
+    props = RECORD_SCHEMA['properties']
+    if stage == 'archive':
+        details = copy.deepcopy({key: props[key] for key in ('interactions', 'entities')})
+        details['place'] = {**TEXT, 'description': 'Observed location. Omit if uncertain.'}
+        return ARCHIVE_PROMPT, {
+            'type': 'object',
+            'properties': details,
+            'additionalProperties': False,
+        }
+    if stage == 'handoff':
+        instruction = HANDOFF_PROMPT
+        record = {
+            'type': 'object',
+            'properties': {
+                'activity': {**TEXT, 'description': 'Short first-person description of the activity.'},
+                'from_frame': {**TEXT, 'description': 'First displayed original of this new activity.'},
+            },
+            'required': ['activity', 'from_frame'],
+            'additionalProperties': False,
+        }
+    elif stage is None:
+        instruction, record = PROMPT, RECORD_SCHEMA
+    else:
+        raise ValueError('Unknown window review stage')
+    return instruction, {
         'type': 'object',
-        'properties': {'records': {'type': 'array', 'items': copy.deepcopy(RECORD_SCHEMA)}},
+        'properties': {'records': {'type': 'array', 'items': copy.deepcopy(record)}},
         'required': ['records'],
         'additionalProperties': False,
     }
 
 
-def validate_review(value):
+def validate_review(value, stage=None):
     from .agent_protocol import ContractError
     from .protocol_errors import describe_issues, schema_issues
 
-    issues = schema_issues(writer_contract()[1], value)
+    issues = schema_issues(writer_contract(stage)[1], value)
     if issues:
         raise ContractError(describe_issues(issues), value, issues)
     return value
+
+
+def validate_archive_frames(details, frame_ids):
+    cited = {item['frame_id'] for item in details.get('entities', [])}
+    cited.update(fid for item in details.get('interactions', []) for fid in item['representative_frame_ids'])
+    if invalid := sorted(cited.difference(frame_ids)):
+        raise ValueError(f"Use only original frames displayed in this activity segment. Invalid IDs: {', '.join(invalid)}")
+
+
+def review_repair(error, output):
+    return {
+        'error': str(error), 'issues': getattr(error, 'issues', []),
+        'rejected_output': output if output is not None else getattr(error, 'rejected_output', None),
+        'instruction': 'Return the complete corrected object using the same output_schema.',
+    }
 
 
 RETIRED_FIELDS = frozenset({'memory', 'memory_update', 'memory_state', 'memory_request'})

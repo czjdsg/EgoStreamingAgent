@@ -7,6 +7,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .consolidated_profile import foreground_profile, profile_path, read_profile, startup_tasks
 from .memory import terms
 
 
@@ -18,6 +19,7 @@ class ProfileMemory:
             raise ValueError("A configured profile_id is required")
         Path(directory).mkdir(parents=True, exist_ok=True)
         self.profile_id, self.max_entries = profile_id, max_entries
+        self.consolidated_path = profile_path(directory, profile_id)
         self.db = sqlite3.connect(Path(directory) / "profiles.sqlite")
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute(
@@ -29,6 +31,10 @@ class ProfileMemory:
             "key TEXT, operation TEXT, record TEXT, changed REAL)"
         )
         self.db.commit()
+
+    def session_bootstrap(self):
+        state = read_profile(self.consolidated_path, self.profile_id)
+        return foreground_profile(state), startup_tasks(state)
 
     def entries(self):
         return [
@@ -152,6 +158,9 @@ class DisabledProfileMemory:
 
     def __init__(self, profile_id="disabled"):
         self.profile_id = profile_id
+
+    def session_bootstrap(self):
+        return [], []
 
     def entries(self):
         return []

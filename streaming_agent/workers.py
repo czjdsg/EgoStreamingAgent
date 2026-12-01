@@ -1,5 +1,7 @@
 """Tools for the foreground ReAct loop. There is no parser/decision/answer worker."""
 
+from itertools import groupby
+
 from .pi_delegate import PiDelegate
 from .memory import EvidenceStore
 from .hierarchical_memory import HierarchicalMemory
@@ -106,6 +108,27 @@ class Workers:
     def commit_memory_window(self, session_id, records, snapshot, operation_id, capture_times=None):
         return self.memory.commit_activity_patches(session_id, records, snapshot['frames'],
             snapshot['memory_review_frames'], snapshot['video_time'], operation_id, capture_times)
+
+    def memory_handoff_state(self, session_id, cutoff):
+        active = self.memory._current(session_id, cutoff)
+        return self.memory._activity_record(session_id, active, cutoff) if active is not None else None
+
+    def memory_archive_segments(self, session_id, frames, cutoff):
+        segments = []
+        for ident, group in groupby(frames, key=lambda frame:
+                self.memory._activity_frame_owner(session_id, frame['video_time'], cutoff)):
+            part = [frame['id'] for frame in group]
+            record = self.memory._activity_record(session_id, ident, cutoff)
+            segments.append({**record, 'frame_ids': part})
+        return segments
+
+    def load_memory_archive_frames(self, session_id, frame_ids, cutoff):
+        return [self.memory._frame(session_id, fid, cutoff) for fid in frame_ids]
+
+    def commit_memory_archive(self, session_id, activity_id, details, frames, cutoff, operation_id):
+        records = [{'id': activity_id, **details}] if details else []
+        return self.memory.commit_activity_patches(session_id, records, frames, frames, cutoff,
+            operation_id, scoped_archive=True)
 
     def validate_memory_call(self, kind, session_id, arguments, snapshot):
         if self.memory is None:

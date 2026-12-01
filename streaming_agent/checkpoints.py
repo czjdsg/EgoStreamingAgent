@@ -329,7 +329,7 @@ def decode(value, config):
 def assert_idle(session):
     if session.closed:
         raise ValueError('Checkpoint requires an open session')
-    running = [v for v in (session.runner, session.inflight, session.window_review,
+    running = [v for v in (session.runner, session.inflight, session.window_review, session.window_archive,
         session.transcription.runner if session.transcription else None) if v and not v.done()]
     if running or any(j['status'] in {'queued', 'running'} for j in session.jobs.values()):
         raise ValueError('Checkpoint requires idle inference and tools; settle the session first')
@@ -357,7 +357,7 @@ async def prepare_save(session, *, wait=False, timeout=None):
         async with asyncio.timeout(timeout):
             while True:
                 pending = [job.get('future') for job in session.jobs.values()]
-                pending += [session.runner, session.inflight, session.window_review,
+                pending += [session.runner, session.inflight, session.window_review, session.window_archive,
                             session.transcription.runner if session.transcription else None]
                 pending = {future for future in pending if future and not future.done()}
                 if not pending:
@@ -483,8 +483,22 @@ def load(path):
 
 def restore(session, path):
     folder, state = load(path)
-    if session.id != state['session_id'] or session.system_settings != state['system_settings']:
+    if session.id != state['session_id']:
         raise ValueError('Restored session identity/features must match checkpoint')
+    saved_settings = None
+    if session.system_settings != state['system_settings']:
+        # A checkpoint continues the old session with its original profile prefix.
+        saved = state['system_settings']
+        current = session.system_settings
+        prefix = 'Session settings: '
+        if any(message.get('role') != 'system' or not message.get('content', '').startswith(prefix)
+               for message in (saved, current)):
+            raise ValueError('Restored session identity/features must match checkpoint')
+        saved_settings = json.loads(saved['content'][len(prefix):])
+        current_settings = json.loads(current['content'][len(prefix):])
+        if ({k: v for k, v in saved_settings.items() if k != 'consolidated_profile'}
+                != {k: v for k, v in current_settings.items() if k != 'consolidated_profile'}):
+            raise ValueError('Restored session identity/features must match checkpoint')
     allowed = {'skip_invalid_turns', 'model_timeout', 'worker_timeout', 'max_attempts'}
     if any(vars(session.config).get(k) != v for k, v in state['config'].items() if k not in allowed):
         raise ValueError('Resume cannot change sampling/context/task configuration')
@@ -513,6 +527,9 @@ def restore(session, path):
     restore_databases(plans)
     for key, value in fields.items():
         setattr(session, key, value)
+    if saved_settings is not None:
+        session.system_settings = state['system_settings']
+        session.model_settings = saved_settings
     session.memory_schedule.__dict__.update(schedule)
     session.capture_clock.__dict__.update(clock)
     if rgb_state is not None:

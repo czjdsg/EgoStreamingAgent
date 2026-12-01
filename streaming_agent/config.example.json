@@ -25,6 +25,7 @@
     "real_time_injection": false,
     "real_time_timezone": "Asia/Shanghai",
     "memory_on_rotation": true,
+    "split_window_memory": false,
     "worker_timeout": 2430
   },
   "sampling": {
@@ -32,6 +33,12 @@
   },
   "max_sessions": 8,
   "retrieval_k": 8,
+  "profile_consolidation": {
+    "codex": {
+      "executable": "codex",
+      "timeout_seconds": 3600
+    }
+  },
   "embedding": {
     "base_url": "http://127.0.0.1:8067/v1",
     "model": "your-text-embedding-model",

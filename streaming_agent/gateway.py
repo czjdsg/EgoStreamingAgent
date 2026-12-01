@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import hmac
 import json
 import os
@@ -12,6 +13,8 @@ import uuid
 from aiohttp import web
 
 from .agent_context import AgentConfig
+from .consolidated_profile import read_profile
+from .daily_recordings import DailyRecording
 from .foreground import ForegroundClient
 from .settings import add_feature_arguments, profile_store, resolve_settings
 from .runtime import OnlineInbox, Session
@@ -48,15 +51,20 @@ def input_payload(body):
     }
 
 
-def create_app(settings, run_dir, *, foreground=None, workers=None, token=None):
+def create_app(settings, run_dir, *, foreground=None, workers=None, token=None, recording_day=None):
     settings = resolve_settings(settings)
     config = AgentConfig(**settings.get("runtime", {}))
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     owned_foreground, owned_workers = foreground is None, workers is None
-    foreground = foreground or ForegroundClient(settings["foreground"])
-    workers = workers or Workers(settings, run_dir / "memory")
+    if recording_day is not None and (workers is not None or not config.profile_memory_enabled):
+        raise ValueError("Daily recording requires profile memory and its own evidence store")
     profiles = profile_store(settings, run_dir / "profiles")
+    recording = DailyRecording(run_dir, recording_day, profiles.profile_id) if recording_day is not None else None
+    capture = ExitStack()
+    foreground = foreground or ForegroundClient(settings["foreground"])
+    if recording is None:
+        workers = workers or Workers(settings, run_dir / "memory")
     sessions, inboxes = {}, {}
 
     @web.middleware
@@ -72,6 +80,20 @@ def create_app(settings, run_dir, *, foreground=None, workers=None, token=None):
 
     app = web.Application(middlewares=[errors], client_max_size=64 * 1024**2)
 
+    async def begin_recording(app):
+        nonlocal workers
+        recording.check_profile_path(profiles.consolidated_path)
+        try:
+            capture.enter_context(recording.lock())
+            state = read_profile(profiles.consolidated_path, profiles.profile_id)
+            if recording.day in state["days"]:
+                raise ValueError("The recording day has already been consolidated")
+            recording.initialize()
+            workers = Workers(settings, recording.path / "memory")
+        except BaseException:
+            capture.close()
+            raise
+
     def get_session(sid, create=False):
         if sid not in sessions:
             if not create:
@@ -80,9 +102,8 @@ def create_app(settings, run_dir, *, foreground=None, workers=None, token=None):
                 raise web.HTTPTooManyRequests(
                     text="Session capacity reached; close an old session"
                 )
-            session = Session(
-                sid, foreground, workers, run_dir / sid, config, profiles=profiles
-            )
+            session_dir = (recording.path / "sessions" if recording else run_dir) / sid
+            session = Session(sid, foreground, workers, session_dir, config, profiles=profiles)
             sessions[sid] = session
             inboxes[sid] = OnlineInbox(session)
         return sessions[sid]
@@ -172,21 +193,26 @@ def create_app(settings, run_dir, *, foreground=None, workers=None, token=None):
         )
 
     async def cleanup(app):
-        for inbox in inboxes.values():
-            await inbox.close()
-        for session in sessions.values():
-            await session.close()
-        if owned_foreground:
-            await foreground.close()
-        if owned_workers:
-            await workers.close()
-        profiles.close()
+        try:
+            for inbox in inboxes.values():
+                await inbox.close()
+            for session in sessions.values():
+                await session.close()
+            if owned_foreground:
+                await foreground.close()
+            if owned_workers and workers is not None:
+                await workers.close()
+            profiles.close()
+        finally:
+            capture.close()
 
     async def memory(request):
         return web.json_response(
             {"profile_id": profiles.profile_id, "entries": profiles.entries()}
         )
 
+    if recording:
+        app.on_startup.append(begin_recording)
     app.on_cleanup.append(cleanup)
     app.add_routes(
         [
@@ -209,6 +235,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
     parser.add_argument("--run-dir", required=True)
+    parser.add_argument("--recording-day", help="Store this recording in an owned YYYY-MM-DD daily partition")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8200)
     parser.add_argument("--token-env", default="STREAMING_AGENT_TOKEN")
@@ -225,7 +252,8 @@ def main():
         input_buffer_frames=args.input_buffer_frames,
     )
     web.run_app(
-        create_app(settings, args.run_dir, token=token), host=args.host, port=args.port
+        create_app(settings, args.run_dir, token=token, recording_day=args.recording_day),
+        host=args.host, port=args.port,
     )
 
 

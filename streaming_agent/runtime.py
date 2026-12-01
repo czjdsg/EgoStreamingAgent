@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import time
+from collections import deque
 from dataclasses import asdict
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from .agent_protocol import PROTOCOL_VERSION, PROMPT_REVISION, ContractError, to
 from .protocol_errors import describe_issues, repair_feedback
 from .foreground import AgentOutput, compaction_message, observation_message
 from .action_binding import bind_actions
+from .consolidated_profile import validate_startup_tasks
 from .memory_recording import RecordUpdateError
 from .observations import (
     collect_state,
@@ -69,6 +71,8 @@ class Session:
         )
         self.activity_memory = self.hierarchy and getattr(workers,'activity_based',False)
         self.window_memory = self.activity_memory and self.config.memory_on_rotation
+        if self.config.split_window_memory and not self.window_memory:
+            raise ValueError("Split window memory requires activity memory on rotation")
         if self.config.structured_handoff_enabled and not self.hierarchy:
             raise ValueError("Structured handoff requires hierarchy-capable workers")
         self.capture_clock = CaptureClock(
@@ -116,6 +120,8 @@ class Session:
         self.skipped_turns = []
         self.runner = self.inflight = None
         self.window_review = None
+        self.window_archive = None
+        self.window_archives = deque()
         self.window_busy = False
         self.window_idle = asyncio.Condition(self.lock)
         self.reasons, self.waiters = [], []
@@ -168,6 +174,9 @@ class Session:
         }
         if self.config.rgb_filter_enabled:
             self.model_settings['features']['rgb_filter'] = True
+        profile, registrations = self.profiles.session_bootstrap()
+        if profile:
+            self.model_settings["consolidated_profile"] = profile
         self.system_settings = {
             "role": "system",
             "content": "Session settings: "
@@ -182,6 +191,13 @@ class Session:
             config=asdict(self.config),
             profile_id=self.profiles.profile_id,
         )
+        if registrations:
+            validate_startup_tasks(registrations, self.config.max_active_tasks)
+            source = {"id": None, "video_time": self.video_time, "snapshot": self._capture(self.video_time)}
+            for task in registrations:
+                op = {**task, "control_origin": "profile", "source_text": "", "source_input_ids": []}
+                self.instructions[task["task_id"]] = self._new_task(op, source)
+            self.trace.emit("profile_tasks_loaded", task_ids=list(self.instructions))
 
     @property
     def decision_count(self):
@@ -856,7 +872,7 @@ class Session:
                 self.window_idle.notify_all()
 
     async def _write_window_records(self, history, camera, fresh, cutoff):
-        from .window_memory import review_request, validate_review
+        from .window_memory import review_repair, review_request, validate_review
 
         if cutoff is None:
             cutoff = max(turn['cutoff'] for turn in history.turns)
@@ -875,18 +891,24 @@ class Session:
             return
 
         request = {'from_frame': frames[0]['id'], 'through_frame': frames[-1]['id']}
-        state = self.workers.memory_write_state(self.id, cutoff)
+        turn_id = f"m{self.model_calls['memory'] + 1}"
+        stage = 'handoff' if self.config.split_window_memory else None
         instructions = {
-            'time': cutoff, 'review_range': request, 'recorded_activity': state,
-            **review_request(thinking=getattr(self.foreground, 'thinking', False)),
+            'time': cutoff, 'review_range': request,
+            **review_request(thinking=getattr(self.foreground, 'thinking', False), stage=stage),
         }
+        if stage == 'handoff':
+            self.trace.emit('memory_handoff_started', turn_id=turn_id, video_time=cutoff)
+            instructions['review_stage'] = stage
+            instructions['recorded_activity'] = self.workers.memory_handoff_state(self.id, cutoff)
+        else:
+            instructions['recorded_activity'] = self.workers.memory_write_state(self.id, cutoff)
         if clock := self._clock_observation(cutoff):
             instructions["real_time"] = clock
         prefix = [copy.deepcopy(self.system_settings), *copy.deepcopy(history.messages())]
         visible = {**history.frames(), **{f['id']: f for f in fresh}}
         snapshot = {'frames': list(visible.values()), 'memory_review_frames': frames,
                     'video_time': cutoff}
-        turn_id = f"m{self.model_calls['memory'] + 1}"
         operation_id = hashlib.sha256(
             f"{self.id}:window:{frames[0]['id']}:{frames[-1]['id']}:{cutoff}".encode()).hexdigest()[:32]
         plan = {'due': True, 'new': [], 'frames': frames, 'request': request}
@@ -897,7 +919,6 @@ class Session:
             output = None
             committed = None
             try:
-                self.model_calls['memory'] += 1
                 wire_messages = [*prefix, observation_message(
                     instructions, fresh, indent=2, capture_times=self.capture_clock.frames,
                 )]
@@ -905,31 +926,38 @@ class Session:
                     messages=wire_messages, video_time=cutoff,
                     reviewed_frame_ids=[f['id'] for f in frames])
                 started = time.monotonic()
-                token = WIRE_CONTEXT.set((self.trace, {'turn_id': turn_id, 'module': 'memory'}))
-                try:
-                    # User steering can interrupt foreground work without discarding
-                    # this frozen, task-independent record-writing request.
-                    output = await asyncio.wait_for(self.foreground.memorize(wire_messages),
-                        self.config.model_timeout)
-                finally:
-                    WIRE_CONTEXT.reset(token)
-                output = validate_review(output)
+                output = await self._request_window_memory(wire_messages, turn_id)
+                validate_review(output, stage)
                 self.trace.emit('memory_raw', turn_id=turn_id, response=output,
                     elapsed_ms=(time.monotonic() - started) * 1000)
                 async with self.window_idle:
                     await self.window_idle.wait_for(lambda: not self.window_busy)
                     if self.end_of_stream or self.closed or self._camera_frame_ids(history) != camera:
                         return
-                    committed = self.workers.commit_memory_window(self.id, output['records'],
+                    records = output['records']
+                    if stage == 'handoff':
+                        positions = {frame['id']: i for i, frame in enumerate(frames)}
+                        starts = [positions.get(record['from_frame'], -1) for record in records]
+                        if -1 in starts or starts != sorted(set(starts)):
+                            raise ValueError('List distinct, displayed from_frame IDs in chronological order')
+                        if instructions['recorded_activity'] is None and (not starts or starts[0] != 0):
+                            raise ValueError(f"No earlier activity exists. Set the first from_frame to {frames[0]['id']}.")
+                        records = [record | {'id': f'a_{operation_id[:12]}_{i}'}
+                                   for i, record in enumerate(records, 1)]
+                    committed = self.workers.commit_memory_window(self.id, records,
                         snapshot, operation_id, self.capture_clock.frames)
                     self.memory_schedule.accept(plan)
                     self.trace.emit('memory_turn_committed', turn_id=turn_id, video_time=cutoff,
                         new_camera_frame_ids=[], reviewed_camera_frame_ids=[f['id'] for f in frames],
                         memory_update=request, coverage_complete=True, records=committed,
                         independent_call=True)
-                    self._queue_memory_index(snapshot, operation_id, turn_id)
+                    if stage is None:
+                        self._queue_memory_index(snapshot, operation_id, turn_id)
                     self._retire_memory_window(history, turn_id, len(frames), True,
                                                trigger='independent_memory_update')
+                    if stage == 'handoff':
+                        segments = self.workers.memory_archive_segments(self.id, frames, cutoff)
+                        self._queue_window_archive(turn_id, operation_id, cutoff, segments)
                     return
             except asyncio.CancelledError:
                 raise
@@ -940,11 +968,7 @@ class Session:
                 self.trace.emit('memory_protocol_error', turn_id=turn_id, attempt=attempt + 1,
                     error=f'{type(exc).__name__}: {exc}', errors=getattr(exc, 'issues', []),
                     foreground_actions_unchanged=True)
-                instructions['repair'] = {
-                    'error': str(exc), 'issues': getattr(exc, 'issues', []),
-                    'rejected_output': output if output is not None else getattr(exc, 'rejected_output', None),
-                    'instruction': 'Return the complete corrected object using the same output_schema.',
-                }
+                instructions['repair'] = review_repair(exc, output)
         async with self.window_idle:
             await self.window_idle.wait_for(lambda: not self.window_busy)
             if self.end_of_stream or self.closed or self._camera_frame_ids(history) != camera:
@@ -957,6 +981,96 @@ class Session:
                 reason='independent_memory_update_failed', error=str(failure))
             self._retire_memory_window(history, turn_id, len(frames), False,
                                        trigger='independent_memory_update')
+
+    async def _request_window_memory(self, messages, turn_id):
+        # Neither review stage is tied to a foreground generation or a user task.
+        self.model_calls['memory'] += 1
+        token = WIRE_CONTEXT.set((self.trace, {'turn_id': turn_id, 'module': 'memory'}))
+        try:
+            return await asyncio.wait_for(self.foreground.memorize(messages), self.config.model_timeout)
+        finally:
+            WIRE_CONTEXT.reset(token)
+
+    def _queue_window_archive(self, turn_id, operation_id, cutoff, segments):
+        self.trace.emit('memory_archive_queued', turn_id=turn_id, segments=segments, video_time=cutoff)
+        self.window_archives.append((turn_id, operation_id, cutoff, segments))
+        if self.window_archive is None:
+            self.window_archive = asyncio.create_task(
+                self._archive_windows(), name=f'{self.id}:window-archive')
+
+    async def _archive_windows(self):
+        try:
+            while self.window_archives:
+                turn_id, operation_id, cutoff, segments = self.window_archives.popleft()
+                self.trace.emit('memory_archive_started', turn_id=turn_id)
+                completed = 0
+                for i, segment in enumerate(segments, 1):
+                    completed += await self._archive_activity_segment(
+                        f'{turn_id}-a{i}', turn_id, f'{operation_id}:{i}', cutoff, segment)
+                self.trace.emit('memory_archive_finished', turn_id=turn_id,
+                                completed=completed, total=len(segments))
+        finally:
+            self.window_archive = None
+
+    async def _archive_activity_segment(self, turn_id, window_id, operation_id, cutoff, segment):
+        from .window_memory import review_repair, review_request, validate_archive_frames, validate_review
+
+        identity = {'turn_id': turn_id, 'window_turn_id': window_id, 'activity_id': segment['id']}
+        frame_ids = segment['frame_ids']
+        try:
+            frames = self.workers.load_memory_archive_frames(self.id, frame_ids, cutoff)
+            bounds = {}
+            for key, frame in (('start', frames[0]), ('end', frames[-1])):
+                stamp = self.capture_clock.frames.get(frame['id'])
+                if self.capture_clock.inject:
+                    clock = self._clock_observation(frame['video_time'])
+                    bounds[key] = iso(stamp, self.capture_clock.zone) if stamp is not None else clock['capture_time']
+                else:
+                    bounds[key] = frame['video_time']
+            instructions = {
+                'review_stage': 'archive',
+                'time': frames[-1]['video_time'],
+                'activity_scope': {
+                    'id': segment['id'], 'activity': segment['activity'], 'time': bounds,
+                    'from_frame': frame_ids[0], 'through_frame': frame_ids[-1],
+                },
+                **review_request(thinking=getattr(self.foreground, 'thinking', False), stage='archive'),
+            }
+            if clock := self._clock_observation(instructions['time']):
+                instructions['real_time'] = clock
+            for attempt in range(1, self.config.max_attempts + 1):
+                output = None
+                try:
+                    messages = [copy.deepcopy(self.system_settings), observation_message(
+                        instructions, frames, indent=2, capture_times=self.capture_clock.frames)]
+                    self.trace.emit('memory_archive_request', **identity, attempt=attempt,
+                                    messages=messages, frame_ids=frame_ids)
+                    started = time.monotonic()
+                    output = await self._request_window_memory(messages, turn_id)
+                    validate_review(output, 'archive')
+                    self.trace.emit('memory_archive_raw', **identity, response=output,
+                                    elapsed_ms=(time.monotonic() - started) * 1000)
+                    validate_archive_frames(output, frame_ids)
+                    async with self.lock:
+                        # Publish at the current frontier. The cited frames keep their
+                        # original observation times and remain in the frozen scope.
+                        published = self.video_time
+                        committed = self.workers.commit_memory_archive(
+                            self.id, segment['id'], output, frames, published, operation_id)
+                        self.trace.emit('memory_archive_committed', **identity, frame_ids=frame_ids,
+                                        video_time=published, records=committed)
+                        if not self.closed:
+                            self._queue_memory_index({'video_time': published}, operation_id, turn_id)
+                    return True
+                except Exception as exc:
+                    self.trace.emit('memory_archive_error', **identity, attempt=attempt,
+                                    error=f'{type(exc).__name__}: {exc}')
+                    if attempt == self.config.max_attempts:
+                        raise
+                    instructions['repair'] = review_repair(exc, output)
+        except Exception as exc:
+            self.trace.emit('memory_archive_failed', **identity, error=f'{type(exc).__name__}: {exc}')
+            return False
 
     def _retire_memory_window(self, history, turn_id, reviewed, semantic_coverage, *, trigger):
         before_frames = len(history.frame_ids())
@@ -1603,6 +1717,33 @@ class Session:
             )
         return source
 
+    def _new_task(self, op, source):
+        kind, policy = MODES[op["mode"]]
+        task = {
+            "id": op["task_id"],
+            "origin": op["control_origin"],
+            "last_control_origin": op["control_origin"],
+            "text": op["text"],
+            "source_text": op["source_text"],
+            "source_input_id": source["id"],
+            "source_input_ids": op["source_input_ids"],
+            "goal_source_text": op["source_text"],
+            "goal_source_input_ids": list(op["source_input_ids"]),
+            "kind": kind,
+            "policy": policy,
+            "mode": op["mode"],
+            "revision": 1,
+            "status": "active",
+            "created_at": source["video_time"],
+            "pending": None,
+            "last_delivered": None,
+        }
+        if op["mode"] == "choice":
+            task["options"] = copy.deepcopy(op["options"])
+        if kind == "question":
+            task["pending"] = self._pending(task, source["snapshot"])
+        return task
+
     def _prepare(self, output, snapshot, data):
         # Only bind_actions may create this private execution representation.
         proposed = copy.deepcopy(self.instructions)
@@ -1619,32 +1760,7 @@ class Session:
             if name == "add":
                 if tid in proposed:
                     raise ValueError("Task ID already exists; update or resume it")
-                source = task_source(op)
-                kind, policy = MODES[op["mode"]]
-                task = {
-                    "id": tid,
-                    "origin": op["control_origin"],
-                    "last_control_origin": op["control_origin"],
-                    "text": op["text"],
-                    "source_text": op["source_text"],
-                    "source_input_id": source["id"],
-                    "source_input_ids": op["source_input_ids"],
-                    "goal_source_text": op["source_text"],
-                    "goal_source_input_ids": list(op["source_input_ids"]),
-                    "kind": kind,
-                    "policy": policy,
-                    "mode": op["mode"],
-                    "revision": 1,
-                    "status": "active",
-                    "created_at": source["video_time"],
-                    "pending": None,
-                    "last_delivered": None,
-                }
-                if op["mode"] == "choice":
-                    task["options"] = copy.deepcopy(op["options"])
-                if kind == "question":
-                    task["pending"] = self._pending(task, source["snapshot"])
-                proposed[tid] = task
+                proposed[tid] = self._new_task(op, task_source(op))
                 changed.add(tid)
                 continue
             task = proposed.get(tid)
@@ -2388,6 +2504,7 @@ class Session:
                 for f in (
                     self.runner,
                     self.window_review if include_tools else None,
+                    self.window_archive if include_tools else None,
                     self.transcription.runner if include_tools and self.transcription else None,
                 )
                 if f and not f.done()
@@ -2548,6 +2665,8 @@ class Session:
                 pending.append(self.window_review)
             for future in pending:
                 future.cancel()
+            if self.window_archive is not None:
+                pending.append(self.window_archive)
             self._resolve(self.work_seq)
         await asyncio.gather(*pending, return_exceptions=True)
         if self.transcription:
