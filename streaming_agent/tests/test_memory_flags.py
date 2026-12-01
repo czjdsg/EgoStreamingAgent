@@ -16,7 +16,7 @@ class MemoryFlagTests(unittest.IsolatedAsyncioTestCase):
         base = {
             "runtime": {"profile_memory_enabled": True, "visual_memory_enabled": False}
         }
-        for benchmark in BENCHMARK_PRESETS:
+        for benchmark in BENCHMARK_PRESETS.keys() - {"ipibench"}:
             preset = resolve_settings(base, benchmark=benchmark)
             self.assertTrue(preset["runtime"]["visual_memory_enabled"])
             self.assertFalse(preset["runtime"]["profile_memory_enabled"])
@@ -26,6 +26,18 @@ class MemoryFlagTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(override["runtime"]["visual_memory_enabled"])
             self.assertTrue(override["runtime"]["profile_memory_enabled"])
         self.assertTrue(base["runtime"]["profile_memory_enabled"])
+
+    def test_ipibench_preserves_configured_memory_flags_until_overridden(self):
+        base = {"runtime": {"visual_memory_enabled": False, "profile_memory_enabled": True}}
+        runtime = resolve_settings(base, benchmark="ipibench")["runtime"]
+        self.assertFalse(runtime["visual_memory_enabled"])
+        self.assertTrue(runtime["profile_memory_enabled"])
+
+        runtime = resolve_settings(
+            base, benchmark="ipibench", visual_memory="on", profile_memory="off"
+        )["runtime"]
+        self.assertTrue(runtime["visual_memory_enabled"])
+        self.assertFalse(runtime["profile_memory_enabled"])
 
     async def test_disabled_profile_never_opens_or_reads_existing_store(self):
         with tempfile.TemporaryDirectory() as directory:
